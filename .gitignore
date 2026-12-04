@@ -33,6 +33,19 @@ build/
 .vscode/
 
 ### Environment variables and secrets ###
+
+# Java
+*.class
+*.jar
+*.war
+
+# Maven
+target/
+
+# Spring Boot
+*.log
+
+# Environment secrets
 .env
 .env.*
 !.env.example
@@ -45,5 +58,13 @@ application-dev.properties
 *.log
 
 ### OS ###
+.DS_Store
+Thumbs.db
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
 .DS_Store
 Thumbs.db
