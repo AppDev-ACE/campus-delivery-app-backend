@@ -1,0 +1,25 @@
+
+# Java
+*.class
+*.jar
+*.war
+
+# Maven
+target/
+
+# Spring Boot
+*.log
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
