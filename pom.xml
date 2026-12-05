@@ -47,6 +47,13 @@
             <artifactId>spring-security-crypto</artifactId>
         </dependency>
 
+        <!-- Firebase ID token verification (RS256 JWT against Google's public keys) -->
+        <dependency>
+            <groupId>com.nimbusds</groupId>
+            <artifactId>nimbus-jose-jwt</artifactId>
+            <version>9.47</version>
+        </dependency>
+
         <!-- PostgreSQL Driver -->
         <dependency>
             <groupId>org.postgresql</groupId>

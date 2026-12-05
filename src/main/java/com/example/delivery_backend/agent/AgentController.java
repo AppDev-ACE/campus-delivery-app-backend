@@ -1,0 +1,79 @@
+package com.example.delivery_backend.agent;
+
+import com.example.delivery_backend.common.V1Api;
+import com.example.delivery_backend.security.AuthPrincipal;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Past;
+import jakarta.validation.constraints.Size;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.LocalDate;
+import java.util.Map;
+import java.util.UUID;
+
+@V1Api
+@RestController
+public class AgentController {
+
+    public record OnboardingBody(@NotBlank @Size(max = 100) String legalName,
+                                 @NotBlank @Size(min = 10, max = 10) String pan,
+                                 @NotNull @Past LocalDate dob,
+                                 @NotBlank @Size(max = 18) String bankAccount,
+                                 @NotBlank @Size(min = 11, max = 11) String ifsc) {
+    }
+
+    public record OnlineBody(UUID nearLocationId) {
+    }
+
+    private final AgentService agents;
+
+    public AgentController(AgentService agents) {
+        this.agents = agents;
+    }
+
+    @PostMapping("/v1/agent/onboarding")
+    public Map<String, Object> onboard(AuthPrincipal principal, @Valid @RequestBody OnboardingBody body) {
+        return agents.onboard(principal.requireUser(), new AgentService.OnboardingCommand(body.legalName(),
+                body.pan().toUpperCase(), body.dob(), body.bankAccount(), body.ifsc().toUpperCase()));
+    }
+
+    @GetMapping("/v1/agent/me")
+    public Map<String, Object> me(AuthPrincipal principal) {
+        return agents.me(principal.userId());
+    }
+
+    @PostMapping("/v1/agent/online")
+    public Map<String, Object> online(AuthPrincipal principal, @RequestBody(required = false) OnlineBody body) {
+        return agents.goOnline(principal.requireUser(), body == null ? null : body.nearLocationId());
+    }
+
+    @PostMapping("/v1/agent/offline")
+    public Map<String, Object> offline(AuthPrincipal principal) {
+        return agents.goOffline(principal.userId());
+    }
+
+    @PostMapping("/v1/agent/heartbeat")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void heartbeat(AuthPrincipal principal) {
+        agents.heartbeat(principal.userId());
+    }
+
+    @GetMapping("/v1/agent/feed")
+    public Map<String, Object> feed(AuthPrincipal principal, @RequestParam(required = false) String cursor,
+                                    @RequestParam(defaultValue = "20") int limit) {
+        return agents.feed(principal.requireUser(), cursor, limit);
+    }
+
+    @GetMapping("/v1/agent/earnings")
+    public Map<String, Object> earnings(AuthPrincipal principal, @RequestParam(defaultValue = "all") String period) {
+        return agents.earnings(principal.userId(), period);
+    }
+}

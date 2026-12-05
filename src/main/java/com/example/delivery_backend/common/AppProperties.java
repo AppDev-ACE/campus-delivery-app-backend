@@ -1,0 +1,48 @@
+package com.example.delivery_backend.common;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.time.Duration;
+import java.util.List;
+
+/** All app.* settings (see application.properties). */
+@ConfigurationProperties("app")
+public record AppProperties(
+        Auth auth,
+        Payments payments,
+        Crypto crypto,
+        Storage storage,
+        String publicBaseUrl,
+        String minSupportedVersion,
+        Timers timers,
+        Limits limits
+) {
+
+    public record Auth(String mode, String firebaseProjectId, List<String> extraTestDomains) {
+        public boolean devMode() {
+            return "dev".equalsIgnoreCase(mode);
+        }
+    }
+
+    public record Payments(String provider, Razorpay razorpay) {
+        public boolean fake() {
+            return "fake".equalsIgnoreCase(provider);
+        }
+    }
+
+    public record Razorpay(String keyId, String keySecret, String webhookSecret) {
+    }
+
+    public record Crypto(String dataKey, String otpPepper) {
+    }
+
+    public record Storage(String provider, String localDir, String signingKey) {
+    }
+
+    public record Timers(Duration paymentTimeout, Duration openExpiry, Duration topupTimeout, Duration holdWindow,
+                         Duration presenceTimeout, Duration noShowWait, Duration chatOpenAfterFinal) {
+    }
+
+    public record Limits(int maxActiveRequests, int maxReopens, int otpMaxAttempts) {
+    }
+}

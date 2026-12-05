@@ -1,0 +1,186 @@
+package com.example.delivery_backend.notification;
+
+import com.example.delivery_backend.college.CampusService;
+import com.example.delivery_backend.college.Location;
+import com.example.delivery_backend.common.Ids;
+import com.example.delivery_backend.delivery.RequestRow;
+import com.example.delivery_backend.me.UserRepository;
+import com.example.delivery_backend.me.UserRow;
+import org.springframework.stereotype.Component;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Turns lifecycle events into outbox rows: pushes, Live Activity stages and agent broadcasts (PLANS/07 §3).
+ * Payloads carry first names and campus point names only, never phone, email, room or the handover OTP.
+ */
+@Component
+public class Notifier {
+
+    private final Outbox outbox;
+    private final CampusService campus;
+    private final UserRepository users;
+
+    public Notifier(Outbox outbox, CampusService campus, UserRepository users) {
+        this.outbox = outbox;
+        this.campus = campus;
+        this.users = users;
+    }
+
+    public void opened(RequestRow r) {
+        push(r.requesterId(), r, "order_updates", "Looking for an agent…", "We've told agents near " + pickup(r));
+        liveActivity(r, 1, "Finding agent", null, false);
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("requestId", r.id());
+        summary.put("category", r.category().name());
+        summary.put("pickup", pickup(r));
+        summary.put("drop", drop(r));
+        summary.put("earnPaise", r.agentSharePaise());
+        summary.put("title", "New " + r.category().name().toLowerCase() + " request");
+        summary.put("body", pickup(r) + " → " + drop(r) + " · earn " + rupees(r.agentSharePaise()));
+        outbox.add(Outbox.BROADCAST_NEW_REQUEST, "request", r.id(),
+                Map.of("collegeId", r.collegeId(), "excludeUserIds", r.excludedAgentIds(), "requester", r.requesterId(),
+                        "summary", summary));
+    }
+
+    public void accepted(RequestRow r) {
+        String agent = firstName(r.agentId());
+        push(r.requesterId(), r, "order_updates", agent + " is picking up your order", pickup(r) + " → " + drop(r));
+        liveActivity(r, 2, "Agent assigned", agent, false);
+        outbox.add(Outbox.BROADCAST_TAKEN, "request", r.id(), Map.of("collegeId", r.collegeId(), "requestId", r.id()));
+    }
+
+    public void topupRequested(RequestRow r) {
+        push(r.requesterId(), r, "order_updates", "Bill is " + rupees(r.topupPaise()) + " higher",
+                "Approve the extra amount so " + firstName(r.agentId()) + " can buy your order");
+        push(r.agentId(), r, "order_updates", "Waiting for approval", "The requester has been asked to approve the bill");
+    }
+
+    public void pickedUp(RequestRow r) {
+        String agent = firstName(r.agentId());
+        push(r.requesterId(), r, "order_updates", "Order picked up", agent + " is on the way from " + pickup(r));
+        liveActivity(r, 3, "On the way", agent, false);
+    }
+
+    public void arrived(RequestRow r) {
+        String agent = firstName(r.agentId());
+        push(r.requesterId(), r, "order_updates", agent + " has arrived", agent + " is at " + drop(r)
+                + ". Open the app for your code");
+        liveActivity(r, 4, "Arrived", agent, false);
+    }
+
+    public void delivered(RequestRow r, long agentEarnedPaise) {
+        String agent = firstName(r.agentId());
+        push(r.requesterId(), r, "order_updates", "Delivered ✓", "Rate " + agent);
+        push(r.agentId(), r, "order_updates", rupees(agentEarnedPaise) + " earned", "Settles after the hold window");
+        liveActivity(r, 4, "Delivered", agent, true);
+    }
+
+    public void reopened(RequestRow r) {
+        push(r.requesterId(), r, "order_updates", "Agent couldn't make it", "Finding another agent");
+        liveActivity(r, 1, "Finding agent", null, false);
+    }
+
+    public void cancelled(RequestRow r, long refundPaise, boolean byRequester) {
+        String body = refundPaise > 0 ? rupees(refundPaise) + " refund initiated" : "No payment was taken";
+        if (!byRequester) {
+            push(r.requesterId(), r, "order_updates", "Order cancelled", body);
+        }
+        if (r.agentId() != null && byRequester) {
+            push(r.agentId(), r, "order_updates", "Request cancelled by requester", pickup(r) + " → " + drop(r));
+        }
+        liveActivity(r, 0, "Cancelled", null, true);
+        outbox.add(Outbox.BROADCAST_TAKEN, "request", r.id(), Map.of("collegeId", r.collegeId(), "requestId", r.id()));
+    }
+
+    public void expired(RequestRow r) {
+        push(r.requesterId(), r, "order_updates", "No agent found", "Full refund of " + rupees(r.totalPaise()) + " initiated");
+        liveActivity(r, 0, "Expired", null, true);
+        outbox.add(Outbox.BROADCAST_TAKEN, "request", r.id(), Map.of("collegeId", r.collegeId(), "requestId", r.id()));
+    }
+
+    public void disputed(RequestRow r, String reason) {
+        push(r.requesterId(), r, "order_updates", "Support is looking into your order", reason);
+        if (r.agentId() != null) {
+            push(r.agentId(), r, "order_updates", "Support is looking into this order", reason);
+        }
+        opsAlert(r.id(), reason);
+    }
+
+    public void resolved(RequestRow r, String outcome) {
+        push(r.requesterId(), r, "order_updates", "Your issue was resolved", outcome);
+        if (r.agentId() != null) {
+            push(r.agentId(), r, "order_updates", "Order issue resolved", outcome);
+        }
+        liveActivity(r, 0, "Closed", null, true);
+    }
+
+    public void lateCaptureRefunded(RequestRow r, long amountPaise) {
+        push(r.requesterId(), r, "order_updates", "Payment received late, refunded", rupees(amountPaise) + " refund initiated");
+    }
+
+    public void chatMessage(RequestRow r, UUID recipientId, String senderFirstName, String body) {
+        String preview = body.length() > 80 ? body.substring(0, 80) + "…" : body;
+        push(recipientId, r, "chat", senderFirstName, preview);
+    }
+
+    public void kycChanged(UUID agentUserId, String kycStatus) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("userId", agentUserId);
+        p.put("channel", "order_updates");
+        p.put("title", "ACTIVATED".equals(kycStatus) ? "You're ready to deliver" : "Agent verification update");
+        p.put("body", "Status: " + kycStatus.toLowerCase().replace('_', ' '));
+        p.put("data", Map.of("type", "KYC", "kycStatus", kycStatus));
+        outbox.add(Outbox.PUSH, "user", agentUserId, p);
+    }
+
+    public void opsAlert(UUID requestId, String reason) {
+        outbox.add(Outbox.OPS_ALERT, "request", requestId, Map.of("requestId", requestId, "reason", reason));
+    }
+
+    private void push(UUID userId, RequestRow r, String channel, String title, String body) {
+        if (userId == null) {
+            return;
+        }
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("userId", userId);
+        p.put("channel", channel);
+        p.put("title", title);
+        p.put("body", body);
+        p.put("collapseKey", "req_" + r.id());
+        p.put("data", Map.of("type", "REQUEST_UPDATE", "requestId", r.id().toString(), "status", r.status()));
+        outbox.add(Outbox.PUSH, "request", r.id(), p);
+    }
+
+    private void liveActivity(RequestRow r, int stage, String stageTitle, String agentFirstName, boolean end) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("requestId", r.id());
+        p.put("shortId", Ids.shortId(r.id()));
+        p.put("stage", stage);
+        p.put("stageTitle", stageTitle);
+        p.put("agentFirstName", agentFirstName);
+        p.put("pickupName", pickup(r));
+        p.put("dropName", drop(r));
+        p.put("end", end);
+        p.put("ts", System.currentTimeMillis() / 1000);
+        outbox.add(Outbox.LIVE_ACTIVITY, "request", r.id(), p);
+    }
+
+    private String pickup(RequestRow r) {
+        return campus.location(r.pickupLocationId()).map(Location::name).orElse("pickup");
+    }
+
+    private String drop(RequestRow r) {
+        return campus.location(r.dropLocationId()).map(Location::name).orElse("drop");
+    }
+
+    private String firstName(UUID userId) {
+        return userId == null ? "Your agent" : users.byId(userId).map(UserRow::firstName).orElse("Your agent");
+    }
+
+    public static String rupees(long paise) {
+        return String.format("₹%d.%02d", paise / 100, paise % 100);
+    }
+}

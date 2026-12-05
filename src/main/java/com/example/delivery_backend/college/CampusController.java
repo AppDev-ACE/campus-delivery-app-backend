@@ -1,0 +1,90 @@
+package com.example.delivery_backend.college;
+
+import com.example.delivery_backend.common.AppProperties;
+import com.example.delivery_backend.common.V1Api;
+import com.example.delivery_backend.pricing.Category;
+import com.example.delivery_backend.pricing.QuoteService;
+import com.example.delivery_backend.pricing.SizeClass;
+import com.example.delivery_backend.security.AuthPrincipal;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+@V1Api
+@RestController
+public class CampusController {
+
+    public record QuoteRequest(@NotNull UUID pickupId, @NotNull UUID dropId, @NotNull Category category,
+                               @NotNull SizeClass sizeClass, Long itemEstimatePaise) {
+    }
+
+    private final CampusService campus;
+    private final QuoteService quotes;
+    private final AppProperties props;
+
+    public CampusController(CampusService campus, QuoteService quotes, AppProperties props) {
+        this.campus = campus;
+        this.quotes = quotes;
+        this.props = props;
+    }
+
+    /** Campus points grouped by zone. Small and cacheable (ETag is added by the shallow ETag filter). */
+    @GetMapping("/v1/campus/locations")
+    public ResponseEntity<Map<String, Object>> locations(AuthPrincipal principal) {
+        List<Location> all = campus.locations(principal.collegeId(), true);
+        Map<String, List<Map<String, Object>>> zones = all.stream().collect(Collectors.groupingBy(Location::zone,
+                LinkedHashMap::new, Collectors.mapping(l -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", l.id());
+                    m.put("name", l.name());
+                    m.put("type", l.type());
+                    m.put("isPickup", l.isPickup());
+                    m.put("isDrop", l.isDrop());
+                    m.put("lat", l.lat());
+                    m.put("lng", l.lng());
+                    return m;
+                }, Collectors.toList())));
+        List<Map<String, Object>> grouped = zones.entrySet().stream()
+                .map(e -> Map.<String, Object>of("zone", e.getKey(), "locations", e.getValue())).toList();
+        return ResponseEntity.ok().cacheControl(CacheControl.maxAge(Duration.ofMinutes(5)).cachePrivate())
+                .body(Map.of("zones", grouped));
+    }
+
+    @PostMapping("/v1/quotes")
+    public Map<String, Object> quote(AuthPrincipal principal, @Valid @RequestBody QuoteRequest body) {
+        QuoteService.Quote q = quotes.create(principal.userId(), principal.collegeId(), body.pickupId(), body.dropId(),
+                body.category(), body.sizeClass(), body.itemEstimatePaise());
+        var b = q.payload().breakdown();
+        Map<String, Object> breakdown = new LinkedHashMap<>();
+        breakdown.put("deliveryFeePaise", b.deliveryFeePaise());
+        breakdown.put("convenienceFeePaise", b.convenienceFeePaise());
+        breakdown.put("itemHoldPaise", b.itemHoldPaise());
+        breakdown.put("totalPaise", b.totalPaise());
+        breakdown.put("lines", b.lines());
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("quoteId", q.quoteId());
+        v.put("expiresAt", q.expiresAt());
+        v.put("distanceM", b.distanceM());
+        v.put("pricingVersion", q.payload().pricingVersion());
+        v.put("breakdown", breakdown);
+        return v;
+    }
+
+    /** Public: the app checks this at launch and blocks if it is older than minSupportedVersion. */
+    @GetMapping("/v1/config/app")
+    public Map<String, Object> appConfig() {
+        return Map.of("minSupportedVersion", props.minSupportedVersion());
+    }
+}

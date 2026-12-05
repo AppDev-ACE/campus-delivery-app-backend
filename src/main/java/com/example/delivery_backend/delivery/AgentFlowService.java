@@ -1,0 +1,352 @@
+package com.example.delivery_backend.delivery;
+
+import com.example.delivery_backend.agent.AgentProfile;
+import com.example.delivery_backend.agent.AgentRepository;
+import com.example.delivery_backend.common.ApiException;
+import com.example.delivery_backend.common.AppProperties;
+import com.example.delivery_backend.common.CryptoService;
+import com.example.delivery_backend.common.Db;
+import com.example.delivery_backend.common.Ids;
+import com.example.delivery_backend.notification.Notifier;
+import com.example.delivery_backend.payment.MoneyService;
+import com.example.delivery_backend.payment.PaymentRow;
+import com.example.delivery_backend.pricing.FareCalculator;
+import com.example.delivery_backend.pricing.PricingService;
+import com.example.delivery_backend.trust.StrikeService;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/** Agent-side lifecycle (PLANS/05): accept, agent-cancel, pickup, arrived, handover, no-show. */
+@Service
+public class AgentFlowService {
+
+    public enum HandoverResult { DELIVERED, WRONG_CODE, LOCKED }
+
+    private static final Set<String> NO_STRIKE_REASONS = Set.of("PRICE_MISMATCH", "REQUESTER_ASKED");
+
+    private final JdbcClient jdbc;
+    private final RequestRepository requests;
+    private final AgentRepository agents;
+    private final MoneyService money;
+    private final Notifier notifier;
+    private final CryptoService crypto;
+    private final StrikeService strikes;
+    private final RequestService requestService;
+    private final PricingService pricing;
+    private final AppProperties props;
+    private final TransactionTemplate tx;
+    private final Clock clock;
+
+    public AgentFlowService(JdbcClient jdbc, RequestRepository requests, AgentRepository agents, MoneyService money,
+                            Notifier notifier, CryptoService crypto, StrikeService strikes, RequestService requestService,
+                            PricingService pricing, AppProperties props, TransactionTemplate tx, Clock clock) {
+        this.jdbc = jdbc;
+        this.requests = requests;
+        this.agents = agents;
+        this.money = money;
+        this.notifier = notifier;
+        this.crypto = crypto;
+        this.strikes = strikes;
+        this.requestService = requestService;
+        this.pricing = pricing;
+        this.props = props;
+        this.tx = tx;
+        this.clock = clock;
+    }
+
+    private AgentProfile requireActiveAgent(UUID agentId) {
+        AgentProfile a = agents.find(agentId)
+                .orElseThrow(() -> ApiException.forbidden("KYC_REQUIRED", "Finish agent onboarding first"));
+        if (!"ACTIVATED".equals(a.kycStatus())) {
+            throw ApiException.forbidden("KYC_REQUIRED", "Your agent account isn't activated yet");
+        }
+        if (a.suspended(clock.instant())) {
+            throw ApiException.forbidden("AGENT_SUSPENDED", "Agent mode is paused until " + a.suspendedUntil());
+        }
+        agents.touch(agentId);
+        return a;
+    }
+
+    /** Loads a request assigned to this agent, locked; 404 for anyone else. */
+    private RequestRow lockAssigned(UUID requestId, UUID agentId) {
+        RequestRow r = requests.lock(requestId);
+        if (!agentId.equals(r.agentId())) {
+            throw ApiException.notFound();
+        }
+        return r;
+    }
+
+    // ------------------------------------------------------------------ accept: first-accept-wins (ADR-07, §2)
+
+    public RequestRow accept(UUID requestId, UUID agentId, UUID agentCollegeId) {
+        AgentProfile agent = requireActiveAgent(agentId);
+        if (!agent.online()) {
+            throw ApiException.conflict("AGENT_OFFLINE", "Go online to accept requests");
+        }
+        String otp = CryptoService.newOtp();
+        try {
+            Boolean won = tx.execute(s -> {
+                int updated = jdbc.sql("""
+                        UPDATE delivery_request
+                           SET status = 'ACCEPTED', agent_id = :agent, accepted_at = now(),
+                               otp_hash = :hash, otp_cipher = :cipher, otp_attempts = 0,
+                               version = version + 1, updated_at = now()
+                         WHERE id = :id AND status = 'OPEN' AND college_id = :college
+                           AND requester_id <> :agent AND NOT (:agent = ANY(excluded_agent_ids))""")
+                        .param("agent", agentId).param("id", requestId).param("college", agentCollegeId)
+                        .param("hash", crypto.otpHash(requestId.toString(), otp)).param("cipher", crypto.encrypt(otp))
+                        .update();
+                if (updated == 0) {
+                    return false;
+                }
+                jdbc.sql("""
+                        INSERT INTO assignment_history (id, request_id, agent_id, accepted_at)
+                        VALUES (:id, :r, :a, now())""")
+                        .param("id", Ids.newId()).param("r", requestId).param("a", agentId).update();
+                requests.event(requestId, "OPEN", "ACCEPTED", agentId, "AGENT", null);
+                notifier.accepted(requests.find(requestId).orElseThrow());
+                return true;
+            });
+            if (Boolean.TRUE.equals(won)) {
+                return requests.find(requestId).orElseThrow();
+            }
+        } catch (DataIntegrityViolationException e) {
+            if (Db.isUniqueViolation(e, "ux_one_active_job_per_agent")) {
+                throw ApiException.conflict("AGENT_BUSY", "Finish your current delivery first");
+            }
+            throw e;
+        }
+        // Lost: explain why without leaking anything about requests outside the agent's college.
+        RequestRow r = requests.find(requestId).orElseThrow(ApiException::notFound);
+        if (!r.collegeId().equals(agentCollegeId)) {
+            throw ApiException.notFound();
+        }
+        if (r.requesterId().equals(agentId)) {
+            throw ApiException.conflict("SELF_ACCEPT", "You can't deliver your own request");
+        }
+        if (r.excludedAgentIds().contains(agentId)) {
+            throw ApiException.conflict("ALREADY_TAKEN", "You already cancelled this request once");
+        }
+        throw ApiException.conflict("ALREADY_TAKEN", "Request already accepted");
+    }
+
+    // ------------------------------------------------------------------ agent cancel before pickup (§3)
+
+    @Transactional
+    public RequestRow agentCancel(UUID requestId, UUID agentId, String reason) {
+        RequestRow r = lockAssigned(requestId, agentId);
+        if (!"ACCEPTED".equals(r.status()) && !"AWAITING_TOPUP".equals(r.status())) {
+            throw ApiException.invalidState("You can only cancel before pickup");
+        }
+        if (r.topupPaid()) {
+            throw ApiException.invalidState("The requester already paid the top-up; contact support to cancel");
+        }
+        String code = reason == null ? "OTHER" : reason.trim().toUpperCase();
+        requestService.closeAssignment(r.id(), agentId, "AGENT_CANCELLED:" + code);
+        if (!NO_STRIKE_REASONS.contains(code)) {
+            strikes.agentStrike(agentId, r.id(), "AGENT_CANCEL");
+        }
+
+        if (r.reopenCount() + 1 > props.limits().maxReopens()) {
+            jdbc.sql("""
+                    UPDATE delivery_request SET status = 'CANCELLED', cancelled_at = now(), cancel_reason = 'TOO_MANY_REOPENS',
+                           cancelled_by = 'SYSTEM', otp_hash = NULL, otp_cipher = NULL, version = version + 1, updated_at = now()
+                    WHERE id = :id""").param("id", r.id()).update();
+            requests.event(r.id(), r.status(), "CANCELLED", agentId, "AGENT", "too many re-opens");
+            long refunded = money.refundAllRemaining(r.id(), "CANCEL");
+            notifier.cancelled(requests.find(r.id()).orElseThrow(), refunded, false);
+        } else {
+            // Re-open the same order (payment and Live Activity stay valid), exclude this agent, restart the timer.
+            jdbc.sql("""
+                    UPDATE delivery_request SET status = 'OPEN', agent_id = NULL, accepted_at = NULL, open_since = now(),
+                           excluded_agent_ids = array_append(excluded_agent_ids, :agent), reopen_count = reopen_count + 1,
+                           otp_hash = NULL, otp_cipher = NULL, otp_attempts = 0, actual_bill_paise = NULL,
+                           bill_photo_key = NULL, topup_paise = 0, topup_requested_at = NULL,
+                           version = version + 1, updated_at = now()
+                    WHERE id = :id""").param("agent", agentId).param("id", r.id()).update();
+            requests.event(r.id(), r.status(), "OPEN", agentId, "AGENT", "agent cancelled: " + code);
+            RequestRow reopened = requests.find(r.id()).orElseThrow();
+            notifier.reopened(reopened);
+            notifier.opened(reopened);
+        }
+        return requests.find(r.id()).orElseThrow();
+    }
+
+    // ------------------------------------------------------------------ pickup (+ bill, top-up) (§1.1)
+
+    @Transactional
+    public RequestRow pickup(UUID requestId, UUID agentId, String billPhotoKey, Long actualBillPaise) {
+        requireActiveAgent(agentId);
+        RequestRow r = lockAssigned(requestId, agentId);
+        if (!"ACCEPTED".equals(r.status())) {
+            throw ApiException.invalidState("Pickup is only possible right after accepting");
+        }
+        if (!r.category().hasItemCost()) {
+            jdbc.sql("UPDATE delivery_request SET status = 'PICKED_UP', picked_up_at = now(), version = version + 1, "
+                    + "updated_at = now() WHERE id = :id").param("id", r.id()).update();
+            requests.event(r.id(), "ACCEPTED", "PICKED_UP", agentId, "AGENT", null);
+            notifier.pickedUp(requests.find(r.id()).orElseThrow());
+            return requests.find(r.id()).orElseThrow();
+        }
+
+        String key = billPhotoKey != null ? billPhotoKey : r.billPhotoKey();
+        Long bill = actualBillPaise != null ? actualBillPaise : r.actualBillPaise();
+        if (key == null || key.isBlank() || bill == null || bill <= 0) {
+            throw ApiException.validation("A bill photo and the bill amount are required for " + r.category());
+        }
+        long budget = r.itemHoldPaise() + (r.topupPaid() ? r.topupPaise() : 0);
+        if (bill <= budget) {
+            jdbc.sql("""
+                    UPDATE delivery_request SET status = 'PICKED_UP', picked_up_at = now(), actual_bill_paise = :bill,
+                           bill_photo_key = :key, version = version + 1, updated_at = now() WHERE id = :id""")
+                    .param("bill", bill).param("key", key).param("id", r.id()).update();
+            requests.event(r.id(), "ACCEPTED", "PICKED_UP", agentId, "AGENT", null);
+            notifier.pickedUp(requests.find(r.id()).orElseThrow());
+            return requests.find(r.id()).orElseThrow();
+        }
+        if (r.topupPaid()) {
+            throw ApiException.unprocessable("BILL_TOO_HIGH", "The bill is above the approved amount; cancel with PRICE_MISMATCH");
+        }
+        long topup = bill - r.itemHoldPaise();
+        long maxTopup = topupCap(r);
+        if (topup > maxTopup) {
+            throw ApiException.unprocessable("BILL_TOO_HIGH", "The bill is too far above the estimate (max top-up "
+                    + Notifier.rupees(maxTopup) + "); cancel with reason PRICE_MISMATCH (no strike)");
+        }
+        jdbc.sql("""
+                UPDATE delivery_request SET status = 'AWAITING_TOPUP', actual_bill_paise = :bill, bill_photo_key = :key,
+                       topup_paise = :topup, topup_requested_at = now(), version = version + 1, updated_at = now()
+                WHERE id = :id""")
+                .param("bill", bill).param("key", key).param("topup", topup).param("id", r.id()).update();
+        requests.event(r.id(), "ACCEPTED", "AWAITING_TOPUP", agentId, "AGENT", "bill above item hold");
+        notifier.topupRequested(requests.find(r.id()).orElseThrow());
+        return requests.find(r.id()).orElseThrow();
+    }
+
+    private long topupCap(RequestRow r) {
+        var config = pricing.version(r.collegeId(), r.pricingVersion());
+        return java.math.BigDecimal.valueOf(r.itemEstimatePaise()).multiply(config.topupMaxPct())
+                .divide(java.math.BigDecimal.valueOf(100), 0, java.math.RoundingMode.DOWN).longValueExact();
+    }
+
+    // ------------------------------------------------------------------ arrived
+
+    @Transactional
+    public RequestRow arrived(UUID requestId, UUID agentId) {
+        RequestRow r = lockAssigned(requestId, agentId);
+        if (!"PICKED_UP".equals(r.status())) {
+            throw ApiException.invalidState("Mark pickup first");
+        }
+        if (r.arrivedAt() == null) {
+            jdbc.sql("UPDATE delivery_request SET arrived_at = now(), version = version + 1, updated_at = now() WHERE id = :id")
+                    .param("id", r.id()).update();
+            notifier.arrived(requests.find(r.id()).orElseThrow());
+        }
+        return requests.find(r.id()).orElseThrow();
+    }
+
+    // ------------------------------------------------------------------ handover OTP (§4)
+
+    /** Not @Transactional as a whole: a wrong code must commit its attempt counter even though the call fails. */
+    public RequestRow handover(UUID requestId, UUID agentId, String otp) {
+        HandoverResult result = tx.execute(s -> handoverTx(requestId, agentId, otp));
+        return switch (result) {
+            case DELIVERED -> requests.find(requestId).orElseThrow();
+            case WRONG_CODE -> throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "OTP_INVALID", "Wrong code");
+            case LOCKED -> throw new ApiException(HttpStatus.LOCKED, "OTP_LOCKED",
+                    "Too many wrong codes, support has been notified");
+        };
+    }
+
+    private HandoverResult handoverTx(UUID requestId, UUID agentId, String otp) {
+        RequestRow r = lockAssigned(requestId, agentId);
+        if (!"PICKED_UP".equals(r.status())) {
+            if ("DISPUTED".equals(r.status()) && r.otpAttempts() >= props.limits().otpMaxAttempts()) {
+                return HandoverResult.LOCKED;
+            }
+            throw ApiException.invalidState("Handover is only possible after pickup");
+        }
+        boolean ok = otp != null && otp.matches("\\d{4}")
+                && CryptoService.constantTimeEquals(crypto.otpHash(r.id().toString(), otp), r.otpHash());
+        if (!ok) {
+            int attempts = r.otpAttempts() + 1;
+            jdbc.sql("UPDATE delivery_request SET otp_attempts = :a, updated_at = now() WHERE id = :id")
+                    .param("a", attempts).param("id", r.id()).update();
+            if (attempts >= props.limits().otpMaxAttempts()) {
+                jdbc.sql("UPDATE delivery_request SET status = 'DISPUTED', version = version + 1 WHERE id = :id")
+                        .param("id", r.id()).update();
+                requests.event(r.id(), "PICKED_UP", "DISPUTED", null, "SYSTEM", "OTP locked after " + attempts + " attempts");
+                notifier.disputed(requests.find(r.id()).orElseThrow(), "Too many wrong handover codes");
+                return HandoverResult.LOCKED;
+            }
+            return HandoverResult.WRONG_CODE;
+        }
+        jdbc.sql("""
+                UPDATE delivery_request SET status = 'DELIVERED', delivered_at = now(), otp_hash = NULL, otp_cipher = NULL,
+                       version = version + 1, updated_at = now() WHERE id = :id""")
+                .param("id", r.id()).update();
+        requests.event(r.id(), "PICKED_UP", "DELIVERED", agentId, "AGENT", null);
+        settle(requests.find(r.id()).orElseThrow());
+        return HandoverResult.DELIVERED;
+    }
+
+    /**
+     * Money at delivery (PLANS/04 §3.1, PLANS/06 §5): transfer agent share + reimbursement on hold for the hold window,
+     * a second transfer from the top-up payment, then refund the unused buffer. Also used when a dispute is resolved
+     * in the agent's favour before any transfer existed.
+     */
+    @Transactional
+    public long settle(RequestRow r) {
+        PaymentRow main = money.capturedPayment(r.id(), "ORDER")
+                .orElseThrow(() -> new IllegalStateException("No captured payment for " + r.id()));
+        long bill = r.actualBillPaise() == null ? 0 : r.actualBillPaise();
+        FareCalculator.Settlement s = FareCalculator.settle(r.agentSharePaise(), r.commissionPaise(),
+                r.convenienceFeePaise(), r.itemHoldPaise(), bill, r.topupPaid() ? r.topupPaise() : 0);
+        Instant holdUntil = clock.instant().plus(props.timers().holdWindow());
+
+        UUID bufferRefund = money.planRefund(r.id(), main.id(), "BUFFER", s.bufferRefundPaise(), false).orElse(null);
+        money.planTransfer(r.id(), main.id(), r.agentId(), "DELIVERY_PAYOUT", s.agentTransferPaise(), holdUntil, bufferRefund);
+        if (s.topupReimbursePaise() > 0) {
+            money.capturedPayment(r.id(), "TOPUP").ifPresent(top ->
+                    money.planTransfer(r.id(), top.id(), r.agentId(), "TOPUP_REIMBURSE", s.topupReimbursePaise(), holdUntil, null));
+        }
+        jdbc.sql("UPDATE agent_profile SET deliveries_count = deliveries_count + 1, updated_at = now() WHERE user_id = :a")
+                .param("a", r.agentId()).update();
+        requestService.closeAssignment(r.id(), r.agentId(), "DELIVERED");
+        long earned = s.agentTransferPaise() + s.topupReimbursePaise();
+        notifier.delivered(r, earned);
+        return earned;
+    }
+
+    // ------------------------------------------------------------------ no-show (§1.1, L25)
+
+    @Transactional
+    public RequestRow noShow(UUID requestId, UUID agentId) {
+        RequestRow r = lockAssigned(requestId, agentId);
+        if (!"PICKED_UP".equals(r.status()) || r.arrivedAt() == null) {
+            throw ApiException.invalidState("Tap \"I've arrived\" first");
+        }
+        if (r.arrivedAt().plus(props.timers().noShowWait()).isAfter(clock.instant())) {
+            throw ApiException.invalidState("Please wait " + props.timers().noShowWait().toMinutes()
+                    + " minutes after arriving before reporting a no-show");
+        }
+        requests.setStatus(r.id(), "PICKED_UP", "DISPUTED");
+        requests.event(r.id(), "PICKED_UP", "DISPUTED", agentId, "AGENT", "requester no-show");
+        notifier.disputed(requests.find(r.id()).orElseThrow(), "The agent reported that nobody came to collect the order");
+        return requests.find(r.id()).orElseThrow();
+    }
+
+    public Map<String, Object> ok(RequestRow r) {
+        return Map.of("id", r.id(), "status", r.status(), "version", r.version());
+    }
+}
