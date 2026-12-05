@@ -43,6 +43,28 @@ public class GlobalExceptionHandler {
                 .body(response);
     }
 
+    // Handle auth failures (401 / 403 / 409)
+    @ExceptionHandler(AuthException.class)
+    public ResponseEntity<ErrorResponse> handleAuth(
+            AuthException ex,
+            HttpServletRequest request) {
+
+        log.warn("Auth failure at {}: {}", request.getRequestURI(), ex.getMessage());
+
+        ErrorResponse response = new ErrorResponse(
+                Instant.now(),
+                ex.getStatus().value(),
+                ex.getStatus().getReasonPhrase(),
+                ex.getMessage(),
+                request.getRequestURI(),
+                Map.of()
+        );
+
+        return ResponseEntity
+                .status(ex.getStatus())
+                .body(response);
+    }
+
     // Handle validation errors (400)
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ErrorResponse> handleValidationErrors(
