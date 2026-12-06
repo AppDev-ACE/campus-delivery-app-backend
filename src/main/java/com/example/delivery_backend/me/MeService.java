@@ -9,13 +9,11 @@ import com.example.delivery_backend.security.AuthPrincipal;
 import com.example.delivery_backend.security.VerifiedToken;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -80,7 +78,6 @@ public class MeService {
     public Map<String, Object> gates(UserRow user, VerifiedToken token) {
         Map<String, Object> v = new LinkedHashMap<>();
         v.put("user", profile(user));
-        v.put("phoneVerified", user.phoneVerified() && token.phoneNumber() != null);
         v.put("profileComplete", user.displayName() != null && !user.displayName().isBlank()
                 && user.defaultDropLocationId() != null);
         v.put("agentStatus", agents.find(user.id()).map(a -> a.kycStatus()).orElse("NOT_STARTED"));
@@ -99,34 +96,6 @@ public class MeService {
         v.put("ratingCount", u.ratingCount());
         v.put("status", u.status());
         return v;
-    }
-
-    /**
-     * Reads the phone ONLY from the verified token claim, never from the body (L3). The unique index on phone_e164
-     * turns a number already linked elsewhere into 409 PHONE_IN_USE.
-     */
-    @Transactional
-    public Map<String, Object> syncPhone(AuthPrincipal principal) {
-        UserRow user = principal.requireUser();
-        String phone = principal.token().phoneNumber();
-        if (phone == null || !phone.matches("\\+91[6-9]\\d{9}")) {
-            throw ApiException.unprocessable("PHONE_NOT_IN_TOKEN",
-                    "Verify an Indian mobile number with OTP, refresh the ID token, then call this again");
-        }
-        if (!phone.equals(user.phoneE164()) && user.phoneE164() != null && user.phoneChangedAt() != null
-                && user.phoneChangedAt().plus(Duration.ofDays(30)).isAfter(clock.instant())) {
-            throw ApiException.conflict("PHONE_CHANGE_LIMIT", "You can change your number once every 30 days");
-        }
-        try {
-            jdbc.sql("""
-                    UPDATE app_user SET phone_e164 = :p, phone_verified = true,
-                           phone_changed_at = CASE WHEN phone_e164 IS DISTINCT FROM :p THEN now() ELSE phone_changed_at END,
-                           updated_at = now() WHERE id = :id""")
-                    .param("p", phone).param("id", user.id()).update();
-        } catch (DuplicateKeyException e) {
-            throw ApiException.conflict("PHONE_IN_USE", "This number is linked to another account");
-        }
-        return gates(users.byId(user.id()).orElseThrow(), principal.token());
     }
 
     @Transactional

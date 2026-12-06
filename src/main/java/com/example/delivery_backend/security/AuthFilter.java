@@ -22,7 +22,6 @@ import java.util.UUID;
  *   <li>Verify the Firebase ID token (401 TOKEN_INVALID / TOKEN_EXPIRED).</li>
  *   <li>email_verified + Google identity + email domain in college_domain (403 DOMAIN_NOT_ALLOWED).</li>
  *   <li>Banned / suspended users (403 USER_BANNED / USER_SUSPENDED).</li>
- *   <li>Phone gate: everything outside /v1/me needs a verified phone (403 PHONE_REQUIRED).</li>
  *   <li>/v1/admin needs the admin custom claim.</li>
  * </ol>
  */
@@ -99,10 +98,6 @@ public class AuthFilter extends OncePerRequestFilter {
         if (!mePath) {
             if (user == null) {
                 Problems.write(response, 403, "BOOTSTRAP_REQUIRED", "Call POST /v1/me/bootstrap first");
-                return;
-            }
-            if (!user.phoneVerified() || token.phoneNumber() == null) {
-                Problems.write(response, 403, "PHONE_REQUIRED", "Verify your phone number first");
                 return;
             }
         }

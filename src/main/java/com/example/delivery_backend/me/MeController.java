@@ -48,11 +48,6 @@ public class MeController {
         return me.bootstrap(principal);
     }
 
-    @PostMapping("/v1/me/phone/sync")
-    public Map<String, Object> syncPhone(AuthPrincipal principal) {
-        return me.syncPhone(principal);
-    }
-
     @GetMapping("/v1/me")
     public Map<String, Object> get(AuthPrincipal principal) {
         return me.gates(principal.requireUser(), principal.token());
