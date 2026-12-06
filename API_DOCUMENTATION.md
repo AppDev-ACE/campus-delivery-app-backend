@@ -104,14 +104,14 @@ Banned/deleted → `403 USER_BANNED`; suspended → `403 USER_SUSPENDED`.
 1. Google sign-in (Firebase)                       → ID token
 2. POST /v1/me/bootstrap                           → creates/loads user + gates
 3. GET  /v1/campus/locations                       → pick default drop
-4. PATCH /v1/me { displayName, defaultDropLocationId } → profileComplete = true
+4. PATCH /v1/me { displayName, defaultDropLocationId, phone } → profileComplete = true
 ```
 
 Use the gate flags returned by bootstrap / `GET /v1/me` to decide which screen to show:
 
 ```json
 {
-  "user": { "id": "uuid", "email": "a@college.edu", "phone": null,
+  "user": { "id": "uuid", "email": "a@college.edu", "phone": "+919876543210",
             "displayName": "Asha K", "photoUrl": "https://...",
             "defaultDropLocationId": "uuid|null", "ratingAvg": 4.8, "ratingCount": 12,
             "status": "ACTIVE" },
@@ -122,7 +122,7 @@ Use the gate flags returned by bootstrap / `GET /v1/me` to decide which screen t
 
 `agentStatus` is the agent KYC status: `NOT_STARTED` or whatever KYC status the payment provider returns (an agent can go online only when it is `ACTIVATED`).
 
-> **No mobile OTP.** The app does not verify phone numbers. There is no SMS OTP step and no phone-sync endpoint. `user.phone` is `null`.
+> **No mobile OTP.** The app does not verify phone numbers. There is no SMS OTP step and no phone-sync endpoint. The user types their number and it is saved with `PATCH /v1/me` (`phone`). `user.phone` is `null` until they do, and the number is unverified.
 
 ---
 
@@ -209,14 +209,15 @@ Update profile. Send any subset.
 
 Request:
 ```json
-{ "displayName": "Asha K", "defaultDropLocationId": "uuid" }
+{ "displayName": "Asha K", "defaultDropLocationId": "uuid", "phone": "9876543210" }
 ```
 | Field | Type | Rules |
 |---|---|---|
 | `displayName` | string | 1–60 chars |
 | `defaultDropLocationId` | uuid | must be an active campus location usable as drop |
+| `phone` | string | Indian mobile: 10 digits starting 6–9, optionally prefixed `+91`. Stored as `+91XXXXXXXXXX` (returned as `user.phone`). Not OTP-verified. Omit to keep the current number |
 
-Response `200`: gates object. Errors: `400 VALIDATION_FAILED`.
+Response `200`: gates object. Errors: `400 VALIDATION_FAILED`, `409 PHONE_IN_USE` (number already linked to another account).
 
 ### `DELETE /v1/me`
 Delete account (anonymises PII). No body. Response `204`.
