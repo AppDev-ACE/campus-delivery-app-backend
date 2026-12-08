@@ -9,6 +9,7 @@ import com.example.delivery_backend.security.AuthPrincipal;
 import com.example.delivery_backend.security.VerifiedToken;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -99,7 +100,8 @@ public class MeService {
     }
 
     @Transactional
-    public Map<String, Object> updateProfile(AuthPrincipal principal, String displayName, UUID defaultDropLocationId) {
+    public Map<String, Object> updateProfile(AuthPrincipal principal, String displayName, UUID defaultDropLocationId,
+                                             String phone) {
         UserRow user = principal.requireUser();
         if (displayName != null && (displayName.isBlank() || displayName.length() > 60)) {
             throw ApiException.validation("displayName must be 1 to 60 characters");
@@ -107,12 +109,34 @@ public class MeService {
         if (defaultDropLocationId != null) {
             campus.requireUsable(user.collegeId(), defaultDropLocationId, false);
         }
-        jdbc.sql("""
-                UPDATE app_user SET display_name = coalesce(:n, display_name),
-                       default_drop_location_id = coalesce(:d, default_drop_location_id), updated_at = now() WHERE id = :id""")
-                .param("n", displayName == null ? null : displayName.trim()).param("d", defaultDropLocationId)
-                .param("id", user.id()).update();
+        String normalizedPhone = normalizeIndianPhone(phone);
+        try {
+            jdbc.sql("""
+                    UPDATE app_user SET display_name = coalesce(:n, display_name),
+                           default_drop_location_id = coalesce(:d, default_drop_location_id),
+                           phone_e164 = coalesce(:p, phone_e164),
+                           phone_verified = CASE WHEN :p IS NOT NULL AND phone_e164 IS DISTINCT FROM :p THEN false ELSE phone_verified END,
+                           phone_changed_at = CASE WHEN :p IS NOT NULL AND phone_e164 IS DISTINCT FROM :p THEN now() ELSE phone_changed_at END,
+                           updated_at = now() WHERE id = :id""")
+                    .param("n", displayName == null ? null : displayName.trim())
+                    .param("d", defaultDropLocationId)
+                    .param("p", normalizedPhone)
+                    .param("id", user.id()).update();
+        } catch (DuplicateKeyException e) {
+            throw ApiException.conflict("PHONE_IN_USE", "This number is linked to another account");
+        }
         return gates(users.byId(user.id()).orElseThrow(), principal.token());
+    }
+
+    private static String normalizeIndianPhone(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.matches("^(?:\\+91)?[6-9]\\d{9}$")) {
+            throw ApiException.validation("phone must be a 10-digit Indian mobile number starting with 6-9");
+        }
+        return trimmed.startsWith("+91") ? trimmed : "+91" + trimmed;
     }
 
     /**

@@ -23,7 +23,7 @@ import java.util.UUID;
 @RestController
 public class MeController {
 
-    public record ProfilePatch(@Size(min = 1, max = 60) String displayName, UUID defaultDropLocationId) {
+    public record ProfilePatch(@Size(min = 1, max = 60) String displayName, UUID defaultDropLocationId, String phone) {
     }
 
     public record DeviceRegistration(@NotBlank @Pattern(regexp = "ios|android") String platform,
@@ -55,7 +55,7 @@ public class MeController {
 
     @PatchMapping("/v1/me")
     public Map<String, Object> patch(AuthPrincipal principal, @Valid @RequestBody ProfilePatch body) {
-        return me.updateProfile(principal, body.displayName(), body.defaultDropLocationId());
+        return me.updateProfile(principal, body.displayName(), body.defaultDropLocationId(), body.phone());
     }
 
     @DeleteMapping("/v1/me")
