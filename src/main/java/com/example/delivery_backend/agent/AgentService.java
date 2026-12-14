@@ -182,8 +182,11 @@ public class AgentService {
         return me(userId);
     }
 
-    public void heartbeat(UUID userId) {
+    public void heartbeat(UUID userId, Double lat, Double lng) {
         agents.touch(userId);
+        if (lat != null && lng != null) {
+            agents.saveLocation(userId, lat, lng);
+        }
     }
 
     /** No heartbeat for 15 minutes, or online for 2 hours without a delivery → offline (FR-G2). */

@@ -605,7 +605,10 @@ Response `200`: agent profile. Errors: `403 KYC_REQUIRED`, `403 AGENT_SUSPENDED`
 No body. Response `200`: agent profile.
 
 ### `POST /v1/agent/heartbeat`
-Call periodically (e.g. every 5 minutes, your choice) while the agent is online. No body. Response `204`.
+Call periodically (e.g. every 5 minutes, your choice) while the agent is online. Response `204`.
+Optional body `{"lat": 10.7286, "lng": 79.0188}` reports the agent's position (the app sends it about every 15 s while a
+delivery is open). The requester's view of that request then includes `agentLocation: {lat, lng, ageSeconds}` while it
+is ACCEPTED, AWAITING_TOPUP or PICKED_UP and the position is under 2 minutes old. Nobody else receives it.
 The server auto-sets the agent offline after 15 min without a heartbeat, or 2 h online with no delivery.
 
 ### `GET /v1/agent/feed`
@@ -750,7 +753,7 @@ Compress the photo on the device before upload. Then call `POST /v1/requests/{id
 
 ## 12. Chat
 
-Chat between requester and assigned agent. Opens once an agent accepts; stays open 24 h after the order finishes. Contact details (phone numbers) in messages are masked by the server.
+Chat between requester and assigned agent. Opens once an agent accepts; closes to new messages when the order finishes. Contact details (phone numbers) in messages are masked by the server.
 
 ### `GET /v1/chats/{requestId}/messages`
 | Param | Default | Notes |
@@ -892,7 +895,7 @@ PAYMENT_PENDING ──(paid)──────────────▶ OPEN �
 - **Past** statuses: `DELIVERED, CANCELLED, EXPIRED, REFUNDED`.
 - Requester can cancel in `PAYMENT_PENDING`, `OPEN`, `ACCEPTED`, `AWAITING_TOPUP` (not after pickup). Cancelling after an agent accepted costs the request's `cancelFeePaise`, which goes to the agent.
 - Rating only after `DELIVERED`.
-- Chat is available from `ACCEPTED` onwards, until 24 h after the final state.
+- Chat is available from `ACCEPTED` onwards, until the order reaches a final state.
 
 Timers (current defaults): payment 15 min, open expiry 20 min, top-up approval 10 min, payout hold window 2 h, agent presence timeout 15 min, no-show wait 10 min. Max 3 active requests per user, max 5 OTP attempts.
 

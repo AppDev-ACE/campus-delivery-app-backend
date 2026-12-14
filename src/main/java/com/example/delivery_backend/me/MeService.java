@@ -150,7 +150,7 @@ public class MeService {
         }
         jdbc.sql("DELETE FROM device_token WHERE user_id = :u").param("u", user.id()).update();
         jdbc.sql("DELETE FROM live_activity_token WHERE user_id = :u").param("u", user.id()).update();
-        jdbc.sql("UPDATE agent_profile SET is_online = false, legal_name = NULL, bank_last4 = NULL, ifsc = NULL WHERE user_id = :u")
+        jdbc.sql("UPDATE agent_profile SET is_online = false, legal_name = NULL, bank_last4 = NULL, ifsc = NULL, lat = NULL, lng = NULL, located_at = NULL WHERE user_id = :u")
                 .param("u", user.id()).update();
         String anon = "deleted-" + user.id();
         jdbc.sql("""

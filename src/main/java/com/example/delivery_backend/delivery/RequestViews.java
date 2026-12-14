@@ -54,6 +54,9 @@ public class RequestViews {
         v.put("otpAvailable", r.otpCipher() != null && Set.of("ACCEPTED", "AWAITING_TOPUP", "PICKED_UP").contains(r.status()));
         if (r.agentId() != null) {
             v.put("agent", agentCard(r.agentId()));
+            if (RequestRow.AGENT_ACTIVE.contains(r.status())) {
+                agents.recentLocation(r.agentId(), r.acceptedAt()).ifPresent(at -> v.put("agentLocation", at));
+            }
         }
         v.put("cancelReason", r.cancelReason());
         v.put("cancelledBy", r.cancelledBy());

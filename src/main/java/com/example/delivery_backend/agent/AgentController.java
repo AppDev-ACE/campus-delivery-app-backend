@@ -2,6 +2,8 @@ package com.example.delivery_backend.agent;
 
 import com.example.delivery_backend.common.V1Api;
 import com.example.delivery_backend.security.AuthPrincipal;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -33,6 +35,10 @@ public class AgentController {
     public record OnlineBody(UUID nearLocationId) {
     }
 
+    public record HeartbeatBody(@DecimalMin("-90") @DecimalMax("90") Double lat,
+                                @DecimalMin("-180") @DecimalMax("180") Double lng) {
+    }
+
     private final AgentService agents;
 
     public AgentController(AgentService agents) {
@@ -62,8 +68,8 @@ public class AgentController {
 
     @PostMapping("/v1/agent/heartbeat")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void heartbeat(AuthPrincipal principal) {
-        agents.heartbeat(principal.userId());
+    public void heartbeat(AuthPrincipal principal, @Valid @RequestBody(required = false) HeartbeatBody body) {
+        agents.heartbeat(principal.userId(), body == null ? null : body.lat(), body == null ? null : body.lng());
     }
 
     @GetMapping("/v1/agent/feed")
