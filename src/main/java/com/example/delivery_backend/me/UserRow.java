@@ -21,7 +21,8 @@ public record UserRow(
         String status,
         BigDecimal ratingAvg,
         int ratingCount,
-        Instant createdAt
+        Instant createdAt,
+        String gender
 ) {
 
     public static final RowMapper<UserRow> MAPPER = (rs, n) -> new UserRow(
@@ -38,7 +39,8 @@ public record UserRow(
             rs.getString("status"),
             rs.getBigDecimal("rating_avg"),
             rs.getInt("rating_count"),
-            Db.instant(rs, "created_at"));
+            Db.instant(rs, "created_at"),
+            rs.getString("gender"));
 
     public String firstName() {
         if (displayName == null || displayName.isBlank()) {

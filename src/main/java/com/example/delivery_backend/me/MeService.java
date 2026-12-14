@@ -96,11 +96,12 @@ public class MeService {
         v.put("ratingAvg", u.ratingAvg());
         v.put("ratingCount", u.ratingCount());
         v.put("status", u.status());
+        v.put("gender", u.gender());
         return v;
     }
 
     @Transactional
-    public Map<String, Object> updateProfile(AuthPrincipal principal, String displayName, UUID defaultDropLocationId, String phone) {
+    public Map<String, Object> updateProfile(AuthPrincipal principal, String displayName, UUID defaultDropLocationId, String phone, String gender) {
         UserRow user = principal.requireUser();
         if (displayName != null && (displayName.isBlank() || displayName.length() > 60)) {
             throw ApiException.validation("displayName must be 1 to 60 characters");
@@ -123,9 +124,10 @@ public class MeService {
                            default_drop_location_id = coalesce(:d, default_drop_location_id),
                            phone_changed_at = CASE WHEN :p::text IS NOT NULL AND phone_e164 IS DISTINCT FROM :p::text
                                                    THEN now() ELSE phone_changed_at END,
-                           phone_e164 = coalesce(:p::text, phone_e164), updated_at = now() WHERE id = :id""")
+                           phone_e164 = coalesce(:p::text, phone_e164), gender = coalesce(:g::text, gender),
+                           updated_at = now() WHERE id = :id""")
                     .param("n", displayName == null ? null : displayName.trim()).param("d", defaultDropLocationId)
-                    .param("p", e164).param("id", user.id()).update();
+                    .param("p", e164).param("g", gender).param("id", user.id()).update();
         } catch (DuplicateKeyException e) {
             throw ApiException.conflict("PHONE_IN_USE", "This number is linked to another account");
         }
@@ -153,7 +155,8 @@ public class MeService {
         String anon = "deleted-" + user.id();
         jdbc.sql("""
                 UPDATE app_user SET status = 'DELETED', firebase_uid = :anon, email = :anonEmail, phone_e164 = NULL,
-                       phone_verified = false, display_name = 'Deleted user', photo_url = NULL, updated_at = now()
+                       phone_verified = false, display_name = 'Deleted user', photo_url = NULL, gender = NULL,
+                       updated_at = now()
                 WHERE id = :id""")
                 .param("anon", anon).param("anonEmail", anon + "@deleted.invalid").param("id", user.id()).update();
         audit(user.id(), "USER_DELETED", user.id(), null, null);

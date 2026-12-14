@@ -24,7 +24,8 @@ import java.util.UUID;
 public class MeController {
 
     public record ProfilePatch(@Size(min = 1, max = 60) String displayName, UUID defaultDropLocationId,
-                               @Pattern(regexp = "^(\\+91)?[6-9]\\d{9}$", message = "phone must be a 10-digit Indian mobile number") String phone) {
+                               @Pattern(regexp = "^(\\+91)?[6-9]\\d{9}$", message = "phone must be a 10-digit Indian mobile number") String phone,
+                               @Pattern(regexp = "FEMALE|MALE|OTHER|UNDISCLOSED", message = "gender must be FEMALE, MALE, OTHER or UNDISCLOSED") String gender) {
     }
 
     public record DeviceRegistration(@NotBlank @Pattern(regexp = "ios|android") String platform,
@@ -56,7 +57,7 @@ public class MeController {
 
     @PatchMapping("/v1/me")
     public Map<String, Object> patch(AuthPrincipal principal, @Valid @RequestBody ProfilePatch body) {
-        return me.updateProfile(principal, body.displayName(), body.defaultDropLocationId(), body.phone());
+        return me.updateProfile(principal, body.displayName(), body.defaultDropLocationId(), body.phone(), body.gender());
     }
 
     @DeleteMapping("/v1/me")

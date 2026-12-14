@@ -209,13 +209,14 @@ Update profile. Send any subset.
 
 Request:
 ```json
-{ "displayName": "Asha K", "defaultDropLocationId": "uuid", "phone": "9876543210" }
+{ "displayName": "Asha K", "defaultDropLocationId": "uuid", "phone": "9876543210", "gender": "FEMALE" }
 ```
 | Field | Type | Rules |
 |---|---|---|
 | `displayName` | string | 1–60 chars |
 | `defaultDropLocationId` | uuid | must be an active campus location usable as drop |
 | `phone` | string | Indian mobile: 10 digits starting 6–9, optionally prefixed `+91`. Stored as `+91XXXXXXXXXX` (returned as `user.phone`). Not OTP-verified. Omit to keep the current number |
+| `gender` | string | `FEMALE`, `MALE`, `OTHER` or `UNDISCLOSED`. Returned as `user.gender` (`null` until set). Omit to keep the current value |
 
 Response `200`: gates object. Errors: `400 VALIDATION_FAILED`, `409 PHONE_IN_USE` (number already linked to another account).
 
