@@ -51,6 +51,12 @@ public class AgentController {
                 body.pan().toUpperCase(), body.dob(), body.bankAccount(), body.ifsc().toUpperCase()));
     }
 
+    /** Open to every signed-in student of the college, agent or not. */
+    @GetMapping("/v1/deliveries/recent")
+    public Map<String, Object> recentDeliveries(AuthPrincipal principal) {
+        return agents.recentDeliveries(principal.collegeId());
+    }
+
     @GetMapping("/v1/agent/me")
     public Map<String, Object> me(AuthPrincipal principal) {
         return agents.me(principal.userId());

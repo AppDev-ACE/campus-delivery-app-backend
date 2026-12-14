@@ -34,7 +34,8 @@ public class RequestService {
     }
 
     public record CreateCommand(UUID quoteId, String title, String description, Integer quantity, String notes,
-                                Instant deliverBy, Parcel parcel, String dropDetail) {
+                                Instant deliverBy, Parcel parcel, String dropDetail,
+                                boolean sharePhone) {
     }
 
     public record CancelPreview(boolean allowed, long refundPaise, long cancelFeePaise, String reason) {
@@ -103,12 +104,12 @@ public class RequestService {
                         quantity, size_class, pickup_location_id, drop_location_id, drop_detail_encrypted,
                         parcel_courier, parcel_name_on_label, parcel_tracking_last4, deliver_by, notes,
                         distance_m, pricing_version, delivery_fee_paise, convenience_fee_paise, item_estimate_paise,
-                        item_hold_paise, commission_paise, agent_share_paise, cancel_fee_paise, total_paise)
+                        item_hold_paise, commission_paise, agent_share_paise, cancel_fee_paise, total_paise, share_phone)
                     VALUES (:id, :college, :requester, 'PAYMENT_PENDING', :category, :title, :description,
                         :quantity, :size, :pickup, :drop, :dropDetail,
                         :courier, :nameOnLabel, :last4, :deliverBy, :notes,
                         :distance, :pv, :deliveryFee, :convenience, :estimate,
-                        :hold, :commission, :agentShare, :cancelFee, :total)""")
+                        :hold, :commission, :agentShare, :cancelFee, :total, :sharePhone)""")
                     .param("id", requestId).param("college", user.collegeId()).param("requester", user.id())
                     .param("category", quote.category().name()).param("title", cmd.title().trim())
                     .param("description", cmd.description())
@@ -124,6 +125,7 @@ public class RequestService {
                     .param("estimate", b.itemEstimatePaise()).param("hold", b.itemHoldPaise())
                     .param("commission", b.commissionPaise()).param("agentShare", b.agentSharePaise())
                     .param("cancelFee", b.cancelFeePaise()).param("total", b.totalPaise())
+                    .param("sharePhone", cmd.sharePhone())
                     .update();
             payments.insertPayment(requestId, "ORDER", orderId, b.totalPaise());
             requests.event(requestId, null, "PAYMENT_PENDING", user.id(), "REQUESTER", "created");

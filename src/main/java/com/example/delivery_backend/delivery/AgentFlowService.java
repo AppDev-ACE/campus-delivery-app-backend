@@ -86,6 +86,20 @@ public class AgentFlowService {
         return r;
     }
 
+    /** Refuses a request that starts or ends somewhere this agent may not go (V8 entry_gender). */
+    private void requireEntry(UUID requestId, UUID agentId) {
+        boolean barred = jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM delivery_request r
+                  JOIN campus_location l ON l.id IN (r.pickup_location_id, r.drop_location_id)
+                  WHERE r.id = :id AND l.entry_gender IS NOT NULL
+                    AND l.entry_gender IS DISTINCT FROM (SELECT gender FROM app_user WHERE id = :agent))""")
+                .param("id", requestId).param("agent", agentId).query(Boolean.class).single();
+        if (barred) {
+            throw ApiException.forbidden("ENTRY_RESTRICTED",
+                    "Your profile doesn't allow deliveries to or from this hostel");
+        }
+    }
+
     // ------------------------------------------------------------------ accept: first-accept-wins (ADR-07, §2)
 
     public RequestRow accept(UUID requestId, UUID agentId, UUID agentCollegeId) {
@@ -93,6 +107,7 @@ public class AgentFlowService {
         if (!agent.online()) {
             throw ApiException.conflict("AGENT_OFFLINE", "Go online to accept requests");
         }
+        requireEntry(requestId, agentId);
         String otp = CryptoService.newOtp();
         try {
             Boolean won = tx.execute(s -> {

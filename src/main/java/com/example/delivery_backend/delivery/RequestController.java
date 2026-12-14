@@ -43,7 +43,8 @@ public class RequestController {
                                 @Size(max = 300) String notes,
                                 Instant deliverBy,
                                 @Valid ParcelInput parcel,
-                                @Size(max = 120) String dropDetail) {
+                                @Size(max = 120) String dropDetail,
+                                Boolean sharePhone) {
     }
 
     public record CancelBody(@Size(max = 200) String reason) {
@@ -85,7 +86,8 @@ public class RequestController {
         RequestService.Parcel parcel = body.parcel() == null ? null
                 : new RequestService.Parcel(body.parcel().courier(), body.parcel().nameOnLabel(), body.parcel().trackingLast4());
         return requests.create(principal.requireUser(), new RequestService.CreateCommand(body.quoteId(), body.title(),
-                body.description(), body.quantity(), body.notes(), body.deliverBy(), parcel, body.dropDetail()));
+                body.description(), body.quantity(), body.notes(), body.deliverBy(), parcel, body.dropDetail(),
+                Boolean.TRUE.equals(body.sharePhone())));
     }
 
     @GetMapping("/v1/requests")

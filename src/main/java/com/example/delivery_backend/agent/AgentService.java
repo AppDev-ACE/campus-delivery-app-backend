@@ -200,6 +200,35 @@ public class AgentService {
                 .param("timeout", props.timers().presenceTimeout().toSeconds()).update();
     }
 
+    // ------------------------------------------------------------------ recent earnings banner
+
+    /** The latest completed deliveries. Names are masked here, so full names never leave the server. */
+    public Map<String, Object> recentDeliveries(UUID collegeId) {
+        List<Map<String, Object>> items = jdbc.sql("""
+                SELECT u.display_name, r.agent_share_paise, r.delivered_at
+                FROM delivery_request r JOIN app_user u ON u.id = r.agent_id
+                WHERE r.college_id = :c AND r.status = 'DELIVERED' AND u.status <> 'DELETED'
+                  AND r.delivered_at > now() - interval '7 days'
+                ORDER BY r.delivered_at DESC LIMIT 10""")
+                .param("c", collegeId)
+                .query((rs, n) -> Map.<String, Object>of(
+                        "name", maskName(rs.getString("display_name")),
+                        "earnedPaise", rs.getLong("agent_share_paise"),
+                        "deliveredAt", rs.getTimestamp("delivered_at").toInstant().toString()))
+                .list();
+        return Map.of("items", items);
+    }
+
+    /** First name with every second letter hidden: Calvin becomes C*l*i*. */
+    static String maskName(String displayName) {
+        String first = displayName == null || displayName.isBlank() ? "Student" : displayName.trim().split("\\s+")[0];
+        StringBuilder masked = new StringBuilder(first);
+        for (int i = 1; i < masked.length(); i += 2) {
+            masked.setCharAt(i, '*');
+        }
+        return masked.toString();
+    }
+
     // ------------------------------------------------------------------ feed (FR-G3)
 
     public Map<String, Object> feed(UserRow agent, String cursor, int limit) {
@@ -209,8 +238,12 @@ public class AgentService {
         List<RequestRow> open = jdbc.sql("""
                 SELECT * FROM delivery_request
                 WHERE college_id = :c AND status = 'OPEN' AND requester_id <> :me AND NOT (:me = ANY(excluded_agent_ids))
+                  AND NOT EXISTS (SELECT 1 FROM campus_location l
+                                  WHERE l.id IN (pickup_location_id, drop_location_id)
+                                    AND l.entry_gender IS DISTINCT FROM NULL
+                                    AND l.entry_gender IS DISTINCT FROM :gender::text)
                 ORDER BY open_since LIMIT 500""")
-                .param("c", agent.collegeId()).param("me", agent.id()).query(RequestRow.MAPPER).list();
+                .param("c", agent.collegeId()).param("me", agent.id()).param("gender", agent.gender()).query(RequestRow.MAPPER).list();
         UUID near = a.nearLocationId();
         List<RequestRow> sorted = new ArrayList<>(open);
         if (near != null) {

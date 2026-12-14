@@ -63,7 +63,7 @@ public class RequestViews {
         return v;
     }
 
-    /** The assigned agent: what they need for the job, the room only after pickup, never the OTP or contact details. */
+    /** The assigned agent: what they need for the job, the room only after pickup, never the OTP. */
     public Map<String, Object> forAgent(RequestRow r) {
         Map<String, Object> v = base(r);
         v.put("description", r.description());
@@ -71,6 +71,10 @@ public class RequestViews {
         v.put("requesterFirstName", users.byId(r.requesterId()).map(UserRow::firstName).orElse("Student"));
         boolean afterPickup = Set.of("PICKED_UP", "DELIVERED", "DISPUTED").contains(r.status());
         v.put("dropDetail", afterPickup ? crypto.decrypt(r.dropDetailEncrypted()) : null);
+        // Only if the requester chose to share it for this order, and only while it is being delivered.
+        if (r.sharePhone() && RequestRow.AGENT_ACTIVE.contains(r.status())) {
+            users.byId(r.requesterId()).ifPresent(u -> v.put("requesterPhone", u.phoneE164()));
+        }
         v.put("earnPaise", r.agentSharePaise());
         v.put("itemEstimatePaise", r.itemEstimatePaise());
         v.put("itemBudgetPaise", r.itemHoldPaise() + (r.topupPaid() ? r.topupPaise() : 0));

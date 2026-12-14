@@ -918,3 +918,24 @@ TOKEN="dev.$(echo -n '{"uid":"u1","email":"asha@college.edu","name":"Asha"}' | b
 curl -X POST localhost:8081/v1/me/bootstrap -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen)"
 ```
 (The email domain must be in the server's allowed domains, or set `AUTH_EXTRA_TEST_DOMAINS`.)
+
+## Hostel entry rule
+
+`campus_location.entry_gender` (`FEMALE`, `MALE` or null for anyone). A request
+collected from or delivered to a marked location is left out of the agent feed
+for other agents, and `POST /v1/requests/{id}/accept` answers them with
+`403 ENTRY_RESTRICTED`. Once a profile's gender is `FEMALE` or `MALE`,
+`PATCH /v1/me` answers a different value with `409 GENDER_LOCKED`.
+
+## Recent deliveries banner
+
+`GET /v1/deliveries/recent` (any signed-in student) returns up to 10 deliveries
+completed in the last 7 days in the caller's college, newest first:
+`{"items":[{"name":"C*l*i*","earnedPaise":3145,"deliveredAt":"..."}]}`. The name
+is masked by the server.
+
+## Sharing a phone number
+
+`POST /v1/requests` accepts `sharePhone` (default `false`). When true, the
+assigned agent's view of the request carries `requesterPhone` while its status is
+`ACCEPTED`, `AWAITING_TOPUP` or `PICKED_UP`. It is never in the feed.

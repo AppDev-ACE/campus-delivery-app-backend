@@ -109,6 +109,11 @@ public class MeService {
         if (defaultDropLocationId != null) {
             campus.requireUsable(user.collegeId(), defaultDropLocationId, false);
         }
+        // Gender decides which hostels an agent may deliver to, so it can't be switched once given.
+        if (gender != null && ("FEMALE".equals(user.gender()) || "MALE".equals(user.gender()))
+                && !gender.equals(user.gender())) {
+            throw ApiException.conflict("GENDER_LOCKED", "Gender can't be changed once it is set");
+        }
         String e164 = null;
         if (phone != null) {
             String digits = phone.trim();
