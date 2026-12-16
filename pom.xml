@@ -54,6 +54,12 @@
             <version>9.47</version>
         </dependency>
 
+        <!-- Email alerts to the team -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-mail</artifactId>
+        </dependency>
+
         <!-- PostgreSQL Driver -->
         <dependency>
             <groupId>org.postgresql</groupId>

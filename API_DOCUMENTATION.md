@@ -806,6 +806,8 @@ All under `/v1/admin/**`. Requires the Firebase **custom claim `role=admin`** on
 | `GET /v1/admin/requests` | `?status=DISPUTED` (default) | array of requests |
 | `GET /v1/admin/requests/{id}` | – | full request detail |
 | `POST /v1/admin/requests/{id}/resolve` | `{ "outcome": "AGENT"\|"REQUESTER", "refundPaise": long?, "note": "≤500" }` | resolution result |
+| `GET /v1/admin/issues` | `?status=OPEN` (default), `RESOLVED` or `REJECTED` | array of problem reports, oldest first |
+| `POST /v1/admin/issues/{id}/close` | `{ "status": "RESOLVED"\|"REJECTED", "note": "≤500" }` | `{ "issueId", "status" }`. Moves no money. `409` if already closed, or if the order is `DISPUTED` (use `/resolve`) |
 | `GET /v1/admin/users` | `?q=` (name/email/phone search) | array of users |
 | `POST /v1/admin/users/{id}/ban` | `{ "reason": "≤300" }` (optional) | updated user |
 | `POST /v1/admin/users/{id}/unban` | – | updated user |

@@ -50,6 +50,9 @@ public class AdminController {
                               @Size(max = 500) String note) {
     }
 
+    public record CloseIssueBody(@NotBlank @Pattern(regexp = "RESOLVED|REJECTED") String status, @Size(max = 500) String note) {
+    }
+
     public record BanBody(@Size(max = 300) String reason) {
     }
 
@@ -128,6 +131,16 @@ public class AdminController {
     @PostMapping("/v1/admin/requests/{id}/resolve")
     public Map<String, Object> resolve(AuthPrincipal p, @PathVariable UUID id, @Valid @RequestBody ResolveBody body) {
         return admin.resolve(p.collegeId(), p.userId(), id, body.outcome(), body.refundPaise(), body.note());
+    }
+
+    @GetMapping("/v1/admin/issues")
+    public List<Map<String, Object>> issues(AuthPrincipal p, @RequestParam(defaultValue = "OPEN") String status) {
+        return admin.issuesByStatus(p.collegeId(), status);
+    }
+
+    @PostMapping("/v1/admin/issues/{id}/close")
+    public Map<String, Object> closeIssue(AuthPrincipal p, @PathVariable UUID id, @Valid @RequestBody CloseIssueBody body) {
+        return admin.closeIssue(p.collegeId(), p.userId(), id, body.status(), body.note());
     }
 
     @GetMapping("/v1/admin/users")

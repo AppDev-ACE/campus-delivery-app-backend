@@ -27,12 +27,14 @@ public class OutboxDispatcher {
 
     private final JdbcClient jdbc;
     private final PushSender push;
+    private final AlertSender alerts;
     private final MoneyService money;
     private final TransactionTemplate tx;
 
-    public OutboxDispatcher(JdbcClient jdbc, PushSender push, MoneyService money, TransactionTemplate tx) {
+    public OutboxDispatcher(JdbcClient jdbc, PushSender push, AlertSender alerts, MoneyService money, TransactionTemplate tx) {
         this.jdbc = jdbc;
         this.push = push;
+        this.alerts = alerts;
         this.money = money;
         this.tx = tx;
     }
@@ -110,7 +112,7 @@ public class OutboxDispatcher {
                     Boolean.TRUE.equals(p.get("hold")));
             case Outbox.TRANSFER_REVERSE -> money.executeReverse(UUID.fromString((String) p.get("transferId")),
                     ((Number) p.get("amountPaise")).longValue());
-            case Outbox.OPS_ALERT -> log.warn("ALERT ops: request {}: {}", p.get("requestId"), p.get("reason"));
+            case Outbox.OPS_ALERT -> alerts.send(String.valueOf(p.get("requestId")), String.valueOf(p.get("reason")));
             default -> throw new IllegalStateException("Unknown outbox event type " + type);
         }
     }

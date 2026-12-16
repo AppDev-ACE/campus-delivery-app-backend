@@ -325,6 +325,45 @@ public class AdminService {
         return result;
     }
 
+    /** Problem reports by their own status, whatever state the order is in. Oldest first. */
+    public List<Map<String, Object>> issuesByStatus(UUID collegeId, String status) {
+        return jdbc.sql("""
+                SELECT i.id, i.request_id, r.title, r.status AS request_status, i.reporter_id, u.display_name AS reporter_name,
+                       CASE WHEN i.reporter_id = r.requester_id THEN 'REQUESTER' ELSE 'AGENT' END AS reporter_role,
+                       i.category, i.description, i.status, i.resolution, i.created_at, i.resolved_at
+                FROM issue_report i
+                JOIN delivery_request r ON r.id = i.request_id
+                JOIN app_user u ON u.id = i.reporter_id
+                WHERE r.college_id = :c AND i.status = :s ORDER BY i.created_at LIMIT 200""")
+                .param("c", collegeId).param("s", status).query().listOfRows();
+    }
+
+    /**
+     * Close one report without moving money. Reports on a DISPUTED order are closed by {@link #resolve} instead, so
+     * the agent's payment can't be left on hold with nothing open.
+     */
+    @Transactional
+    public Map<String, Object> closeIssue(UUID collegeId, UUID adminId, UUID issueId, String status, String note) {
+        UUID requestId = jdbc.sql("SELECT request_id FROM issue_report WHERE id = :i").param("i", issueId)
+                .query(UUID.class).optional().orElseThrow(ApiException::notFound);
+        RequestRow r = requests.lock(requestId);
+        if (!r.collegeId().equals(collegeId)) {
+            throw ApiException.notFound();
+        }
+        if ("DISPUTED".equals(r.status())) {
+            throw ApiException.invalidState("This order is disputed; resolve the order instead");
+        }
+        int closed = jdbc.sql("""
+                UPDATE issue_report SET status = :s, resolution = :note, resolved_by = :a, resolved_at = now()
+                WHERE id = :i AND status = 'OPEN'""")
+                .param("s", status).param("note", note).param("a", adminId).param("i", issueId).update();
+        if (closed == 0) {
+            throw ApiException.invalidState("This report is already closed");
+        }
+        audit(adminId, "ISSUE_CLOSE", "issue_report", issueId.toString(), null, Map.of("status", status));
+        return Map.of("issueId", issueId, "status", status);
+    }
+
     // ------------------------------------------------------------------ users
 
     /** Ban (PLANS/03 §4.5): blocks every API call, takes the agent offline, cancels + refunds not-yet-accepted requests. */
