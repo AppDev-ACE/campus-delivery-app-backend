@@ -401,11 +401,11 @@ Returns the request in the shape for **your role on that request** (requester or
   "actualBillPaise": null, "hasBillPhoto": false,
   "otpAvailable": false,
   "agent": { "firstName": "Ravi", "photoUrl": "...", "maskedPhone": "+91 ******3210",
-             "ratingAvg": 4.9, "deliveriesCount": 42 },
+             "registerNo": "127000001", "ratingAvg": 4.9, "deliveriesCount": 42 },
   "cancelReason": null, "cancelledBy": null
 }
 ```
-`agent` appears once an agent is assigned. `parcel` is `null` for non-parcels. `version` increments on every change (use it to ignore stale pushes).
+`agent` appears once an agent is assigned. `agent.registerNo` is the number before the @ in their college email, or `null` if that part is not a number. `parcel` is `null` for non-parcels. `version` increments on every change (use it to ignore stale pushes).
 
 #### Request object: agent view
 Same base fields (`id, shortId, status, version, category, title, quantity, sizeClass, pickup, drop, distanceM, notes, deliverBy`, timestamps) plus:

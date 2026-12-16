@@ -142,6 +142,7 @@ public class RequestViews {
             card.put("firstName", u.firstName());
             card.put("photoUrl", u.photoUrl());
             card.put("maskedPhone", u.maskedPhone());
+            card.put("registerNo", u.registerNo());
         });
         agents.find(agentId).ifPresent(a -> {
             card.put("ratingAvg", a.ratingAvg());

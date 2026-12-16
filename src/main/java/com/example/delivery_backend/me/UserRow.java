@@ -49,6 +49,18 @@ public record UserRow(
         return displayName.trim().split("\\s+")[0];
     }
 
+    /**
+     * The register number is the part of a student's college email before the @. Null for any other address
+     * (staff, test and deleted accounts), so a name or placeholder is never passed off as one.
+     */
+    public String registerNo() {
+        if (email == null) {
+            return null;
+        }
+        String local = email.split("@", 2)[0];
+        return local.matches("[0-9]+") ? local : null;
+    }
+
     /** "+91 ••••••43 10" style mask: never the full number (PLANS/05 §6). */
     public String maskedPhone() {
         if (phoneE164 == null || phoneE164.length() < 4) {
