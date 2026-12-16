@@ -41,7 +41,8 @@ public record AppProperties(
     }
 
     public record Timers(Duration paymentTimeout, Duration openExpiry, Duration topupTimeout, Duration holdWindow,
-                         Duration presenceTimeout, Duration noShowWait, Duration chatOpenAfterFinal) {
+                         Duration presenceTimeout, Duration noShowWait, Duration chatOpenAfterFinal,
+                         Duration ratingReminder) {
     }
 
     public record Limits(int maxActiveRequests, int maxReopens, int otpMaxAttempts) {

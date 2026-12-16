@@ -28,7 +28,7 @@ Every side effect is produced by the **outbox dispatcher** (doc 12), never insid
 | AWAITING_TOPUP | "Bill is ₹20 higher. Approve?" (actionable) | "Waiting for requester approval" | 2 (sub-state) |
 | PICKED_UP | "Order picked up from Canteen A" | — | 3 · On the way |
 | Agent taps "I've arrived" | "Ravi has arrived at Hostel II. Open app for your code" | — | 4 · Arrived |
-| DELIVERED | "Delivered ✓ Rate Ravi" | "₹156.90 earned, settles after hold" | end (dismiss after 15 min) |
+| DELIVERED | "Order delivered", then 10 min later "How was your delivery?" unless already rated | "₹156.90 earned, settles after hold" | end (dismiss after 15 min) |
 | CANCELLED / EXPIRED | "Cancelled · ₹X refund initiated" | "Request cancelled by requester" (if assigned) | end immediately |
 | Agent cancelled (re-open) | "Agent couldn't make it, finding another" | — | back to 1 |
 | Chat message | "Ravi: I'm at the counter" (chat channel) | same | — |

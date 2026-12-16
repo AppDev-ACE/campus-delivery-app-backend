@@ -18,6 +18,8 @@ import java.util.UUID;
 public class Outbox {
 
     public static final String PUSH = "PUSH";
+    /** A push asking the requester to rate their agent, dropped if they already have by the time it is due. */
+    public static final String RATING_REMINDER = "RATING_REMINDER";
     public static final String BROADCAST_NEW_REQUEST = "BROADCAST_NEW_REQUEST";
     public static final String BROADCAST_TAKEN = "BROADCAST_TAKEN";
     public static final String LIVE_ACTIVITY = "LIVE_ACTIVITY";

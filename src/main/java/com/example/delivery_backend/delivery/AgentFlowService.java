@@ -311,7 +311,10 @@ public class AgentFlowService {
                        version = version + 1, updated_at = now() WHERE id = :id""")
                 .param("id", r.id()).update();
         requests.event(r.id(), "PICKED_UP", "DELIVERED", agentId, "AGENT", null);
-        settle(requests.find(r.id()).orElseThrow());
+        RequestRow delivered = requests.find(r.id()).orElseThrow();
+        settle(delivered);
+        // Not in settle(): that also closes disputes, where asking for a rating would be out of place.
+        notifier.askForRating(delivered, clock.instant().plus(props.timers().ratingReminder()));
         return HandoverResult.DELIVERED;
     }
 

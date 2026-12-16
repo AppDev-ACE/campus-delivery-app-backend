@@ -8,6 +8,7 @@ import com.example.delivery_backend.me.UserRepository;
 import com.example.delivery_backend.me.UserRow;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -73,9 +74,16 @@ public class Notifier {
 
     public void delivered(RequestRow r, long agentEarnedPaise) {
         String agent = firstName(r.agentId());
-        push(r.requesterId(), r, "order_updates", "Delivered ✓", "Rate " + agent);
+        push(r.requesterId(), r, "order_updates", "Order delivered", agent + " delivered your order to " + drop(r));
         push(r.agentId(), r, "order_updates", rupees(agentEarnedPaise) + " earned", "Settles after the hold window");
         liveActivity(r, 4, "Delivered", agent, true);
+    }
+
+    /** Separate from the delivered push, and later, so the requester has had time to open what they ordered. */
+    public void askForRating(RequestRow r, Instant at) {
+        outbox.addAt(Outbox.RATING_REMINDER, "request", r.id(), payload(r.requesterId(), r, "order_updates", "RATE_AGENT",
+                "How was your delivery?", firstName(r.agentId()) + " brought your order. Tap to rate them and leave feedback.",
+                "rate_" + r.id()), at);
     }
 
     public void reopened(RequestRow r) {
@@ -144,14 +152,22 @@ public class Notifier {
         if (userId == null) {
             return;
         }
+        outbox.add(Outbox.PUSH, "request", r.id(),
+                payload(userId, r, channel, "chat".equals(channel) ? "CHAT" : "REQUEST_UPDATE", title, body, "req_" + r.id()));
+    }
+
+    /** type and role tell the app which screen a tap opens: the same order is a different page for each side. */
+    private static Map<String, Object> payload(UUID userId, RequestRow r, String channel, String type, String title,
+                                               String body, String collapseKey) {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("userId", userId);
         p.put("channel", channel);
         p.put("title", title);
         p.put("body", body);
-        p.put("collapseKey", "req_" + r.id());
-        p.put("data", Map.of("type", "REQUEST_UPDATE", "requestId", r.id().toString(), "status", r.status()));
-        outbox.add(Outbox.PUSH, "request", r.id(), p);
+        p.put("collapseKey", collapseKey);
+        p.put("data", Map.of("type", type, "requestId", r.id().toString(), "status", r.status(),
+                "role", userId.equals(r.requesterId()) ? "REQUESTER" : "AGENT"));
+        return p;
     }
 
     private void liveActivity(RequestRow r, int stage, String stageTitle, String agentFirstName, boolean end) {

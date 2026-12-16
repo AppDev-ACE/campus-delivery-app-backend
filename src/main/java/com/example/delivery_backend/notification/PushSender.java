@@ -4,8 +4,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Delivery channel for pushes and Live Activity updates (PLANS/07). The current implementation only logs;
- * FCM HTTP v1 (Firebase service account) and APNs liveactivity pushes (.p8 key) plug in here.
+ * Delivery channel for pushes and Live Activity updates (PLANS/07). {@link PushConfig} picks FCM or log-only;
+ * APNs liveactivity pushes (.p8 key) plug in here.
  */
 public interface PushSender {
 

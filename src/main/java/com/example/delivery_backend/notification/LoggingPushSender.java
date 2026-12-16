@@ -2,13 +2,11 @@ package com.example.delivery_backend.notification;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Map;
 
-/** Logs pushes instead of sending them, until FCM/APNs credentials are configured. Never logs tokens. */
-@Component
+/** Logs pushes instead of sending them, until a Firebase service account is configured. Never logs tokens. */
 public class LoggingPushSender implements PushSender {
 
     private static final Logger log = LoggerFactory.getLogger(LoggingPushSender.class);

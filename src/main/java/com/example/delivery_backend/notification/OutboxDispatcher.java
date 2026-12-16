@@ -85,10 +85,12 @@ public class OutboxDispatcher {
     @SuppressWarnings("unchecked")
     private void dispatch(String type, Map<String, Object> p) {
         switch (type) {
-            case Outbox.PUSH -> {
-                UUID userId = UUID.fromString((String) p.get("userId"));
-                push.sendToDevices(devices(userId), (String) p.get("channel"), (String) p.get("title"), (String) p.get("body"),
-                        (String) p.get("collapseKey"), (Map<String, Object>) p.getOrDefault("data", Map.of()));
+            case Outbox.PUSH -> sendPush(p);
+            case Outbox.RATING_REMINDER -> {
+                Map<String, Object> data = (Map<String, Object>) p.get("data");
+                if (awaitsRating(UUID.fromString((String) data.get("requestId")))) {
+                    sendPush(p);
+                }
             }
             case Outbox.BROADCAST_NEW_REQUEST -> {
                 Map<String, Object> summary = (Map<String, Object>) p.get("summary");
@@ -115,6 +117,21 @@ public class OutboxDispatcher {
             case Outbox.OPS_ALERT -> alerts.send(String.valueOf(p.get("requestId")), String.valueOf(p.get("reason")));
             default -> throw new IllegalStateException("Unknown outbox event type " + type);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void sendPush(Map<String, Object> p) {
+        UUID userId = UUID.fromString((String) p.get("userId"));
+        push.sendToDevices(devices(userId), (String) p.get("channel"), (String) p.get("title"), (String) p.get("body"),
+                (String) p.get("collapseKey"), (Map<String, Object>) p.getOrDefault("data", Map.of()));
+    }
+
+    /** Same rule as TrustService.rate: only a DELIVERED order can be rated, and only once. */
+    private boolean awaitsRating(UUID requestId) {
+        return jdbc.sql("""
+                SELECT count(*) FROM delivery_request r WHERE r.id = :r AND r.status = 'DELIVERED'
+                  AND NOT EXISTS (SELECT 1 FROM rating WHERE request_id = r.id AND rater_id = r.requester_id)""")
+                .param("r", requestId).query(Integer.class).single() > 0;
     }
 
     private List<PushSender.Device> devices(UUID userId) {
