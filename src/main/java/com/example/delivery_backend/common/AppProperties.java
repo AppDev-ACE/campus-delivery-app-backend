@@ -18,7 +18,8 @@ public record AppProperties(
         Limits limits
 ) {
 
-    public record Auth(String mode, String firebaseProjectId, List<String> extraTestDomains) {
+    public record Auth(String mode, String firebaseProjectId, List<String> extraTestDomains, List<String> adminEmails,
+                       String adminCollege) {
         public boolean devMode() {
             return "dev".equalsIgnoreCase(mode);
         }

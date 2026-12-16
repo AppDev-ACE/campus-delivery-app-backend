@@ -27,7 +27,7 @@ Money is always **integer paise** (₹1 = 100 paise) in fields named `...Paise`.
 10. [Agent job actions](#10-agent-job-actions)
 11. [Uploads (bill photo)](#11-uploads-bill-photo)
 12. [Chat](#12-chat)
-13. [Admin endpoints](#13-admin-endpoints-admin-web-panel-only)
+13. [Admin endpoints](#13-admin-endpoints)
 14. [Legacy `/api` endpoints](#14-legacy-api-endpoints)
 15. [Request status lifecycle](#15-request-status-lifecycle)
 16. [Dev-only / server-only endpoints](#16-dev-only--server-only-endpoints)
@@ -116,6 +116,7 @@ Use the gate flags returned by bootstrap / `GET /v1/me` to decide which screen t
             "defaultDropLocationId": "uuid|null", "ratingAvg": 4.8, "ratingCount": 12,
             "status": "ACTIVE" },
   "profileComplete": true,
+  "admin": false,
   "agentStatus": "NOT_STARTED"
 }
 ```
@@ -492,6 +493,15 @@ Response `201`:
 { "issueId": "uuid", "requestStatus": "DISPUTED" }
 ```
 
+### `GET /v1/me/issues`
+The reports the caller raised (as requester or agent), newest first, up to 50.
+```json
+[{ "id": "uuid", "requestId": "uuid", "title": "Parcel", "requestStatus": "REFUNDED", "role": "REQUESTER",
+   "category": "DAMAGED", "description": "It broke", "status": "RESOLVED", "outcome": "REQUESTER",
+   "reply": "Sorry about that", "createdAt": "ISO time", "resolvedAt": "ISO time|null" }]
+```
+`status` is `OPEN`, `RESOLVED` or `REJECTED`. `outcome` is who a settled dispute went to (`AGENT` or `REQUESTER`), otherwise `null`. `reply` is the admin's `note`, so write notes for the reporter to read.
+
 ---
 
 ## 8. Payments
@@ -788,9 +798,9 @@ Errors: `409 CHAT_CLOSED`, `409 INVALID_STATE`, `400 VALIDATION_FAILED`.
 
 ---
 
-## 13. Admin endpoints (admin web panel only)
+## 13. Admin endpoints
 
-All under `/v1/admin/**`. Requires the Firebase **custom claim `role=admin`** on the token (`403 FORBIDDEN` otherwise). Mobile app can ignore this section. All writes need `Idempotency-Key`.
+All under `/v1/admin/**`. Requires a team Google account listed in `ADMIN_EMAILS`, or the Firebase **custom claim `role=admin`** (`403 FORBIDDEN` otherwise). Team accounts need no college address, act for the college in `ADMIN_COLLEGE` (default `SASTRA`), and can use only `/v1/me` and `/v1/admin`. The app shows its admin page when bootstrap returns `"admin": true`. All writes need `Idempotency-Key`.
 
 | Method & path | Body / params | Response |
 |---|---|---|

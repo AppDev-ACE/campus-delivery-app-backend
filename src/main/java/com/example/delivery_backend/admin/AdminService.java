@@ -248,18 +248,27 @@ public class AdminService {
                 "totalPaise", r.totalPaise(), "actualBillPaise", r.actualBillPaise() == null ? 0 : r.actualBillPaise(),
                 "billPhotoKey", r.billPhotoKey() == null ? "" : r.billPhotoKey(), "requesterId", r.requesterId(),
                 "agentId", r.agentId() == null ? "" : r.agentId().toString()));
+        v.put("requester", person(r.requesterId()));
+        v.put("agent", r.agentId() == null ? null : person(r.agentId()));
         v.put("timeline", jdbc.sql("SELECT from_status, to_status, actor_role, reason, created_at FROM status_event "
                 + "WHERE request_id = :r ORDER BY created_at").param("r", requestId).query().listOfRows());
         v.put("chat", jdbc.sql("SELECT sender_id, body, masked, created_at FROM chat_message WHERE request_id = :r ORDER BY id")
                 .param("r", requestId).query().listOfRows());
-        v.put("issues", jdbc.sql("SELECT * FROM issue_report WHERE request_id = :r ORDER BY created_at").param("r", requestId)
-                .query().listOfRows());
+        v.put("issues", jdbc.sql("""
+                SELECT id, reporter_id, category, description, status, resolution, created_at, resolved_at,
+                       array_to_string(attachment_keys, ',') AS attachment_keys
+                FROM issue_report WHERE request_id = :r ORDER BY created_at""").param("r", requestId).query().listOfRows());
         v.put("payments", money.payments(requestId));
         v.put("refunds", jdbc.sql("SELECT id, kind, amount_paise, status, razorpay_refund_id FROM refund WHERE request_id = :r")
                 .param("r", requestId).query().listOfRows());
         v.put("transfers", jdbc.sql("SELECT id, kind, amount_paise, status, on_hold, on_hold_until FROM transfer WHERE request_id = :r")
                 .param("r", requestId).query().listOfRows());
         return v;
+    }
+
+    private Map<String, Object> person(UUID userId) {
+        return jdbc.sql("SELECT id, display_name AS name, email, phone_e164 AS phone FROM app_user WHERE id = :u")
+                .param("u", userId).query().singleRow();
     }
 
     /**

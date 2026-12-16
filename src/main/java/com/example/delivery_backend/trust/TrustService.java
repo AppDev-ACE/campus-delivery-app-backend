@@ -2,6 +2,7 @@ package com.example.delivery_backend.trust;
 
 import com.example.delivery_backend.common.ApiException;
 import com.example.delivery_backend.common.AppProperties;
+import com.example.delivery_backend.common.Db;
 import com.example.delivery_backend.common.Ids;
 import com.example.delivery_backend.delivery.RequestRepository;
 import com.example.delivery_backend.delivery.RequestRow;
@@ -14,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -127,5 +129,39 @@ public class TrustService {
         }
         notifier.opsAlert(r.id(), "Issue " + category + " reported" + (disputed ? " (transfer held)" : ""));
         return Map.of("issueId", id, "requestStatus", disputed ? "DISPUTED" : r.status());
+    }
+
+    /** One of the caller's own reports. {@code outcome} is who a settled dispute went to; {@code reply} is the team's note. */
+    public record MyIssue(UUID id, UUID requestId, String title, String requestStatus, String role, String category,
+                          String description, String status, String outcome, String reply, Instant createdAt,
+                          Instant resolvedAt) {
+    }
+
+    /** The reports this user raised, newest first, so they can follow them. Never who handled them. */
+    public List<MyIssue> myIssues(UUID userId) {
+        return jdbc.sql("""
+                SELECT i.id, i.request_id, r.title, r.status AS request_status, i.category, i.description, i.status,
+                       i.resolution, i.created_at, i.resolved_at,
+                       CASE WHEN i.reporter_id = r.requester_id THEN 'REQUESTER' ELSE 'AGENT' END AS role
+                FROM issue_report i JOIN delivery_request r ON r.id = i.request_id
+                WHERE i.reporter_id = :u ORDER BY i.created_at DESC LIMIT 50""")
+                .param("u", userId)
+                .query((rs, n) -> {
+                    String resolution = rs.getString("resolution");
+                    String outcome = settledFor(rs.getString("request_status"), resolution);
+                    String reply = outcome == null ? resolution
+                            : resolution.length() > outcome.length() ? resolution.substring(outcome.length() + 2) : null;
+                    return new MyIssue(Db.uuid(rs, "id"), Db.uuid(rs, "request_id"), rs.getString("title"),
+                            rs.getString("request_status"), rs.getString("role"), rs.getString("category"),
+                            rs.getString("description"), rs.getString("status"), outcome, reply,
+                            Db.instant(rs, "created_at"), Db.instant(rs, "resolved_at"));
+                }).list();
+    }
+
+    /** Settling a dispute stores "AGENT", "REQUESTER", or either followed by ": note" (AdminService.resolve). */
+    private static String settledFor(String requestStatus, String resolution) {
+        String outcome = "REFUNDED".equals(requestStatus) ? "REQUESTER" : "DELIVERED".equals(requestStatus) ? "AGENT" : null;
+        return outcome != null && resolution != null
+                && (resolution.equals(outcome) || resolution.startsWith(outcome + ": ")) ? outcome : null;
     }
 }

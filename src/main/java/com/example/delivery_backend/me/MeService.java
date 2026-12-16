@@ -81,6 +81,7 @@ public class MeService {
         v.put("user", profile(user));
         v.put("profileComplete", user.displayName() != null && !user.displayName().isBlank()
                 && user.defaultDropLocationId() != null);
+        v.put("admin", token.admin());
         v.put("agentStatus", agents.find(user.id()).map(a -> a.kycStatus()).orElse("NOT_STARTED"));
         return v;
     }

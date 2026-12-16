@@ -22,7 +22,8 @@ import java.util.UUID;
  *   <li>Verify the Firebase ID token (401 TOKEN_INVALID / TOKEN_EXPIRED).</li>
  *   <li>email_verified + Google identity + email domain in college_domain (403 DOMAIN_NOT_ALLOWED).</li>
  *   <li>Banned / suspended users (403 USER_BANNED / USER_SUSPENDED).</li>
- *   <li>/v1/admin needs the admin custom claim.</li>
+ *   <li>/v1/admin needs the admin custom claim, or a team account from ADMIN_EMAILS. Team accounts need no college
+ *       address, and can use nothing but /v1/me and /v1/admin.</li>
  * </ol>
  */
 public class AuthFilter extends OncePerRequestFilter {
@@ -68,9 +69,13 @@ public class AuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        Optional<UUID> college = token.emailVerified() && token.googleIdentity()
-                ? colleges.collegeForEmail(token.email())
-                : Optional.empty();
+        boolean verified = token.emailVerified() && token.googleIdentity();
+        boolean team = verified && colleges.isTeamEmail(token.email());
+        if (team) {
+            token = token.asAdmin();
+        }
+        Optional<UUID> college = team ? colleges.teamCollege()
+                : verified ? colleges.collegeForEmail(token.email()) : Optional.empty();
         if (college.isEmpty()) {
             log.info("Rejected sign-in outside allowed college domains (uid={})", token.uid());
             Problems.write(response, 403, "DOMAIN_NOT_ALLOWED", "Please use your college Google account");
@@ -100,6 +105,10 @@ public class AuthFilter extends OncePerRequestFilter {
                 Problems.write(response, 403, "BOOTSTRAP_REQUIRED", "Call POST /v1/me/bootstrap first");
                 return;
             }
+        }
+        if (team && !mePath && !path.startsWith("/v1/admin/")) {
+            Problems.write(response, 403, "FORBIDDEN", "Team accounts can't order or deliver");
+            return;
         }
         if (path.startsWith("/v1/admin/") && !token.admin()) {
             Problems.write(response, 403, "FORBIDDEN", "Admin only");

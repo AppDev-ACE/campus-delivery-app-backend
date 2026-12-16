@@ -11,4 +11,7 @@ public record VerifiedToken(
         String picture,
         boolean admin
 ) {
+    public VerifiedToken asAdmin() {
+        return new VerifiedToken(uid, email, emailVerified, googleIdentity, phoneNumber, name, picture, true);
+    }
 }

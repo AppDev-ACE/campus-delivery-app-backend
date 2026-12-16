@@ -133,6 +133,11 @@ public class RequestController {
         trust.rate(id, principal.userId(), body.stars(), body.review());
     }
 
+    @GetMapping("/v1/me/issues")
+    public List<TrustService.MyIssue> myIssues(AuthPrincipal principal) {
+        return trust.myIssues(principal.userId());
+    }
+
     @PostMapping("/v1/requests/{id}/issues")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> issue(AuthPrincipal principal, @PathVariable UUID id, @Valid @RequestBody IssueBody body) {

@@ -27,7 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** /v1/admin/**: requires the Firebase custom claim role=admin (checked in AuthFilter). */
+/** /v1/admin/**: requires a team account (ADMIN_EMAILS) or the Firebase claim role=admin (checked in AuthFilter). */
 @V1Api
 @RestController
 public class AdminController {
