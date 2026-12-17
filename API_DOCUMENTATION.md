@@ -238,7 +238,7 @@ Request:
 
 Response `204`. Call on login and whenever the FCM token refreshes.
 
-Pushes carry string `data`: `type` (`REQUEST_UPDATE`, `CHAT`, `RATE_AGENT` or `KYC`), and for all but `KYC` also `requestId`, `status` and `role` (`REQUESTER` or `AGENT`, the recipient's side of the order). `RATE_AGENT` goes to the requester 10 min after handover, unless they have already rated. The server only logs pushes until `FIREBASE_SERVICE_ACCOUNT_FILE` is set.
+Pushes carry string `data`: `type` (`REQUEST_UPDATE`, `CHAT`, `RATE_AGENT` or `KYC`), and for all but `KYC` also `requestId`, `status` and `role` (`REQUESTER` or `AGENT`, the recipient's side of the order). `RATE_AGENT` goes to the requester 10 min after handover, unless they have already rated. Chat pushes include `chatMessageId` and go to the other participant’s devices. The app suppresses the in-app banner only while the matching conversation is open. The server only logs pushes until `FIREBASE_SERVICE_ACCOUNT_FILE` is set.
 
 ### `DELETE /v1/devices/{token}`
 Unregister on logout. `{token}` = the FCM token (URL-encode it). Response `204`.

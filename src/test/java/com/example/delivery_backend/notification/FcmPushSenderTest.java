@@ -76,6 +76,20 @@ class FcmPushSenderTest {
     }
 
     @Test
+    void chatPushIsAnAlertWithItsOwnNotificationTag() {
+        google.expect(requestTo(SEND))
+                .andExpect(jsonPath("$.message.notification.title").value("Asha"))
+                .andExpect(jsonPath("$.message.data.chatMessageId").value("message-1"))
+                .andExpect(jsonPath("$.message.android.notification.channel_id").value("chat"))
+                .andExpect(jsonPath("$.message.android.notification.tag").value("chat_message-1"))
+                .andExpect(jsonPath("$.message.apns.headers['apns-collapse-id']").value("chat_message-1"))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        sender.sendToDevices(List.of(PHONE), "chat", "Asha", "I am here", "chat_message-1",
+                Map.of("type", "CHAT", "chatMessageId", "message-1"));
+        google.verify();
+    }
+
+    @Test
     void forgetsAnUninstalledPhoneAndStillReachesTheOther() {
         fcmAnswers(HttpStatus.NOT_FOUND, "{\"error\":{\"details\":[{\"errorCode\":\"UNREGISTERED\"}]}}");
         fcmAnswers(HttpStatus.OK, "{}");

@@ -97,7 +97,7 @@ public class ChatService {
                 .param("r", r.id()).param("c", clientMsgId).query(MESSAGE).single();
         if (inserted == 1) {
             UUID recipient = sender.id().equals(r.requesterId()) ? r.agentId() : r.requesterId();
-            notifier.chatMessage(r, recipient, sender.firstName(), masked.body());
+            notifier.chatMessage(r, recipient, (UUID) message.get("id"), sender.firstName(), masked.body());
         }
         if (masked.masked()) {
             message.put("hint", "For your safety, contact details are hidden. Stay in chat.");

@@ -97,7 +97,10 @@ public class FcmPushSender extends LoggingPushSender {
         androidNotification.put("channel_id", channel);
         apnsHeaders.put("apns-priority", "10");
         if (collapseKey != null) {
-            android.put("collapse_key", collapseKey);
+            // Chat tags identify individual messages. FCM ignores collapse_key on notification messages.
+            if (!"CHAT".equals(strings.get("type"))) {
+                android.put("collapse_key", collapseKey);
+            }
             androidNotification.put("tag", collapseKey);
             apnsHeaders.put("apns-collapse-id", collapseKey);
         }

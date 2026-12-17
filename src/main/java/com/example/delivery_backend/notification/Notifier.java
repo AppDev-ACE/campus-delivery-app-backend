@@ -83,7 +83,7 @@ public class Notifier {
     public void askForRating(RequestRow r, Instant at) {
         outbox.addAt(Outbox.RATING_REMINDER, "request", r.id(), payload(r.requesterId(), r, "order_updates", "RATE_AGENT",
                 "How was your delivery?", firstName(r.agentId()) + " brought your order. Tap to rate them and leave feedback.",
-                "rate_" + r.id()), at);
+                "rate_" + r.id(), null), at);
     }
 
     public void reopened(RequestRow r) {
@@ -129,9 +129,11 @@ public class Notifier {
         push(r.requesterId(), r, "order_updates", "Payment received late, refunded", rupees(amountPaise) + " refund initiated");
     }
 
-    public void chatMessage(RequestRow r, UUID recipientId, String senderFirstName, String body) {
-        String preview = body.length() > 80 ? body.substring(0, 80) + "…" : body;
-        push(recipientId, r, "chat", senderFirstName, preview);
+    public void chatMessage(RequestRow r, UUID recipientId, UUID messageId, String senderFirstName, String body) {
+        int characters = body.codePointCount(0, body.length());
+        String preview = characters > 80 ? body.substring(0, body.offsetByCodePoints(0, 80)) + "…" : body;
+        outbox.add(Outbox.PUSH, "request", r.id(),
+                payload(recipientId, r, "chat", "CHAT", senderFirstName, preview, "chat_" + messageId, messageId));
     }
 
     public void kycChanged(UUID agentUserId, String kycStatus) {
@@ -153,20 +155,24 @@ public class Notifier {
             return;
         }
         outbox.add(Outbox.PUSH, "request", r.id(),
-                payload(userId, r, channel, "chat".equals(channel) ? "CHAT" : "REQUEST_UPDATE", title, body, "req_" + r.id()));
+                payload(userId, r, channel, "REQUEST_UPDATE", title, body, "req_" + r.id(), null));
     }
 
     /** type and role tell the app which screen a tap opens: the same order is a different page for each side. */
     private static Map<String, Object> payload(UUID userId, RequestRow r, String channel, String type, String title,
-                                               String body, String collapseKey) {
+                                               String body, String collapseKey, UUID chatMessageId) {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("userId", userId);
         p.put("channel", channel);
         p.put("title", title);
         p.put("body", body);
         p.put("collapseKey", collapseKey);
-        p.put("data", Map.of("type", type, "requestId", r.id().toString(), "status", r.status(),
-                "role", userId.equals(r.requesterId()) ? "REQUESTER" : "AGENT"));
+        Map<String, Object> data = new LinkedHashMap<>(Map.of("type", type, "requestId", r.id().toString(),
+                "status", r.status(), "role", userId.equals(r.requesterId()) ? "REQUESTER" : "AGENT"));
+        if (chatMessageId != null) {
+            data.put("chatMessageId", chatMessageId.toString());
+        }
+        p.put("data", data);
         return p;
     }
 
