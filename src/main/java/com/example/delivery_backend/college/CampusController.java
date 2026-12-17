@@ -26,8 +26,8 @@ import java.util.stream.Collectors;
 @RestController
 public class CampusController {
 
-    public record QuoteRequest(@NotNull UUID pickupId, @NotNull UUID dropId, @NotNull Category category,
-                               @NotNull SizeClass sizeClass, Long itemEstimatePaise) {
+    public record QuoteRequest(@NotNull UUID pickupId, UUID dropId, @NotNull Category category,
+                               @NotNull SizeClass sizeClass, Long itemEstimatePaise, @Valid Coordinates dropCoordinates) {
     }
 
     private final CampusService campus;
@@ -65,7 +65,7 @@ public class CampusController {
     @PostMapping("/v1/quotes")
     public Map<String, Object> quote(AuthPrincipal principal, @Valid @RequestBody QuoteRequest body) {
         QuoteService.Quote q = quotes.create(principal.userId(), principal.collegeId(), body.pickupId(), body.dropId(),
-                body.category(), body.sizeClass(), body.itemEstimatePaise());
+                body.category(), body.sizeClass(), body.itemEstimatePaise(), body.dropCoordinates());
         var b = q.payload().breakdown();
         Map<String, Object> breakdown = new LinkedHashMap<>();
         breakdown.put("deliveryFeePaise", b.deliveryFeePaise());
@@ -79,6 +79,9 @@ public class CampusController {
         v.put("distanceM", b.distanceM());
         v.put("pricingVersion", q.payload().pricingVersion());
         v.put("breakdown", breakdown);
+        if (q.dropArea() != null) {
+            v.put("dropArea", q.dropArea());
+        }
         return v;
     }
 

@@ -99,7 +99,7 @@ public class RequestController {
 
     @GetMapping("/v1/requests/{id}")
     public Map<String, Object> get(AuthPrincipal principal, @PathVariable UUID id) {
-        return requests.view(id, principal.userId());
+        return requests.detail(id, principal.userId());
     }
 
     @GetMapping("/v1/requests/{id}/cancel-preview")

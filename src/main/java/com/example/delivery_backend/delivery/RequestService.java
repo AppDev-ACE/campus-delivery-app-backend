@@ -104,12 +104,12 @@ public class RequestService {
                         quantity, size_class, pickup_location_id, drop_location_id, drop_detail_encrypted,
                         parcel_courier, parcel_name_on_label, parcel_tracking_last4, deliver_by, notes,
                         distance_m, pricing_version, delivery_fee_paise, convenience_fee_paise, item_estimate_paise,
-                        item_hold_paise, commission_paise, agent_share_paise, cancel_fee_paise, total_paise, share_phone)
+                        item_hold_paise, commission_paise, agent_share_paise, cancel_fee_paise, total_paise, share_phone, drop_pin_encrypted)
                     VALUES (:id, :college, :requester, 'PAYMENT_PENDING', :category, :title, :description,
                         :quantity, :size, :pickup, :drop, :dropDetail,
                         :courier, :nameOnLabel, :last4, :deliverBy, :notes,
                         :distance, :pv, :deliveryFee, :convenience, :estimate,
-                        :hold, :commission, :agentShare, :cancelFee, :total, :sharePhone)""")
+                        :hold, :commission, :agentShare, :cancelFee, :total, :sharePhone, :dropPin)""")
                     .param("id", requestId).param("college", user.collegeId()).param("requester", user.id())
                     .param("category", quote.category().name()).param("title", cmd.title().trim())
                     .param("description", cmd.description())
@@ -125,7 +125,7 @@ public class RequestService {
                     .param("estimate", b.itemEstimatePaise()).param("hold", b.itemHoldPaise())
                     .param("commission", b.commissionPaise()).param("agentShare", b.agentSharePaise())
                     .param("cancelFee", b.cancelFeePaise()).param("total", b.totalPaise())
-                    .param("sharePhone", cmd.sharePhone())
+                    .param("sharePhone", cmd.sharePhone()).param("dropPin", quote.dropPinEncrypted())
                     .update();
             payments.insertPayment(requestId, "ORDER", orderId, b.totalPaise());
             requests.event(requestId, null, "PAYMENT_PENDING", user.id(), "REQUESTER", "created");
@@ -165,6 +165,14 @@ public class RequestService {
     public Map<String, Object> view(UUID requestId, UUID userId) {
         RequestRow r = visible(requestId, userId);
         return userId.equals(r.requesterId()) ? views.forRequester(r) : views.forAgent(r);
+    }
+
+    public Map<String, Object> detail(UUID requestId, UUID userId) {
+        RequestRow r = visible(requestId, userId);
+        boolean asRequester = userId.equals(r.requesterId());
+        Map<String, Object> v = asRequester ? views.forRequester(r) : views.forAgent(r);
+        views.includeDropPin(r, v, asRequester);
+        return v;
     }
 
     public List<Map<String, Object>> list(UUID userId, String role, String which) {

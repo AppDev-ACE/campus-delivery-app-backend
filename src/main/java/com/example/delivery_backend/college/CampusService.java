@@ -4,6 +4,7 @@ import com.example.delivery_backend.common.ApiException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,20 @@ public class CampusService {
                     l.name() + " can't be used as a " + (forPickup ? "pickup" : "drop") + " point");
         }
         return l;
+    }
+
+    /**
+     * GPS destinations must be within walking reach of a configured drop point.
+     * The nearest point supplies the area's entry restrictions and walking route.
+     */
+    public Location requireNearbyDrop(UUID collegeId, Coordinates coordinates) {
+        final int maxOffsetMeters = 150;
+        return locations(collegeId, true).stream()
+                .filter(l -> l.isDrop() && l.lat() != null && l.lng() != null)
+                .min(Comparator.comparingDouble(coordinates::metersTo))
+                .filter(l -> coordinates.metersTo(l) <= maxOffsetMeters)
+                .orElseThrow(() -> ApiException.unprocessable("DROP_OUTSIDE_CAMPUS",
+                        "Choose a listed campus area or try again near a campus drop point"));
     }
 
     /** Walking metres between two points, or empty if the route isn't in the matrix (→ ROUTE_NOT_SUPPORTED). */

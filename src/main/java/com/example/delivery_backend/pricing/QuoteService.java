@@ -2,8 +2,10 @@ package com.example.delivery_backend.pricing;
 
 import com.example.delivery_backend.college.CampusService;
 import com.example.delivery_backend.college.CollegeDirectory;
+import com.example.delivery_backend.college.Coordinates;
+import com.example.delivery_backend.college.Location;
 import com.example.delivery_backend.common.ApiException;
-import com.example.delivery_backend.common.Ids;
+import com.example.delivery_backend.common.CryptoService;
 import com.example.delivery_backend.common.Json;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -26,10 +28,10 @@ public class QuoteService {
 
     /** What the quote locked in; persisted as jsonb and copied into the delivery_request on create. */
     public record QuotePayload(UUID pickupId, UUID dropId, Category category, SizeClass sizeClass,
-                               int pricingVersion, FareCalculator.Breakdown breakdown) {
+                               int pricingVersion, FareCalculator.Breakdown breakdown, byte[] dropPinEncrypted) {
     }
 
-    public record Quote(UUID quoteId, Instant expiresAt, QuotePayload payload) {
+    public record Quote(UUID quoteId, Instant expiresAt, QuotePayload payload, String dropArea) {
     }
 
     private final JdbcClient jdbc;
@@ -37,24 +39,37 @@ public class QuoteService {
     private final PricingService pricing;
     private final CollegeDirectory colleges;
     private final Clock clock;
+    private final CryptoService crypto;
 
-    public QuoteService(JdbcClient jdbc, CampusService campus, PricingService pricing, CollegeDirectory colleges, Clock clock) {
+    public QuoteService(JdbcClient jdbc, CampusService campus, PricingService pricing, CollegeDirectory colleges,
+                        Clock clock, CryptoService crypto) {
         this.jdbc = jdbc;
         this.campus = campus;
         this.pricing = pricing;
         this.colleges = colleges;
         this.clock = clock;
+        this.crypto = crypto;
     }
 
     public Quote create(UUID userId, UUID collegeId, UUID pickupId, UUID dropId, Category category, SizeClass size,
-                        Long itemEstimatePaise) {
-        if (pickupId.equals(dropId)) {
+                        Long itemEstimatePaise, Coordinates dropCoordinates) {
+        if ((dropId == null) == (dropCoordinates == null)) {
+            throw ApiException.validation("Choose either a campus drop point or current location");
+        }
+        Location pickup = campus.requireUsable(collegeId, pickupId, true);
+        Location drop = dropCoordinates == null
+                ? campus.requireUsable(collegeId, dropId, false)
+                : campus.requireNearbyDrop(collegeId, dropCoordinates);
+        if (pickupId.equals(drop.id()) && (dropCoordinates == null || dropCoordinates.metersTo(drop) < 10)) {
             throw ApiException.validation("Pickup and drop must be different");
         }
-        campus.requireUsable(collegeId, pickupId, true);
-        campus.requireUsable(collegeId, dropId, false);
-        int distance = campus.distance(collegeId, pickupId, dropId)
+
+        int distance = pickup.id().equals(drop.id()) ? 0 : campus.distance(collegeId, pickup.id(), drop.id())
                 .orElseThrow(() -> ApiException.unprocessable("ROUTE_NOT_SUPPORTED", "We don't deliver between these points yet"));
+        if (dropCoordinates != null) {
+            // The matrix covers the walk to the campus point. Estimate the last stretch to the saved pin.
+            distance += (int) Math.ceil(dropCoordinates.metersTo(drop));
+        }
 
         PricingService.Versioned current = pricing.current(collegeId);
         long estimate = 0;
@@ -73,7 +88,9 @@ public class QuoteService {
         Instant now = clock.instant();
         LocalTime local = LocalTime.ofInstant(now, colleges.zone(collegeId));
         FareCalculator.Breakdown breakdown = FareCalculator.quote(current.config(), distance, category, size, estimate, local);
-        QuotePayload payload = new QuotePayload(pickupId, dropId, category, size, current.version(), breakdown);
+        byte[] dropPinEncrypted = dropCoordinates == null ? null : crypto.encrypt(Json.write(dropCoordinates));
+        QuotePayload payload = new QuotePayload(pickupId, drop.id(), category, size, current.version(),
+                breakdown, dropPinEncrypted);
 
         UUID id = UUID.randomUUID(); // 122 random bits, not guessable
         Instant expires = now.plus(TTL);
@@ -83,7 +100,7 @@ public class QuoteService {
                 .param("id", id).param("u", userId).param("c", collegeId).param("p", Json.write(payload))
                 .param("e", com.example.delivery_backend.common.Db.ts(expires))
                 .update();
-        return new Quote(id, expires, payload);
+        return new Quote(id, expires, payload, dropCoordinates == null ? null : drop.name());
     }
 
     /** Single use: the row is deleted as it is read, so two concurrent creates can't both use it. */

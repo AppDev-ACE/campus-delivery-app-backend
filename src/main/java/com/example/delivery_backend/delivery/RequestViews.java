@@ -2,9 +2,11 @@ package com.example.delivery_backend.delivery;
 
 import com.example.delivery_backend.agent.AgentRepository;
 import com.example.delivery_backend.college.CampusService;
+import com.example.delivery_backend.college.Coordinates;
 import com.example.delivery_backend.college.Location;
 import com.example.delivery_backend.common.CryptoService;
 import com.example.delivery_backend.common.Ids;
+import com.example.delivery_backend.common.Json;
 import com.example.delivery_backend.me.UserRepository;
 import com.example.delivery_backend.me.UserRow;
 import org.springframework.stereotype.Component;
@@ -94,6 +96,9 @@ public class RequestViews {
         v.put("sizeClass", r.sizeClass());
         v.put("pickup", point(r.pickupLocationId()));
         v.put("drop", point(r.dropLocationId()));
+        if (r.dropPinEncrypted() != null) {
+            v.put("dropUsesCurrentLocation", true);
+        }
         v.put("distanceM", r.distanceM());
         v.put("earnPaise", r.agentSharePaise());
         v.put("ageSeconds", r.openSince() == null ? 0 : Duration.between(r.openSince(), now).toSeconds());
@@ -112,6 +117,9 @@ public class RequestViews {
         v.put("sizeClass", r.sizeClass());
         v.put("pickup", point(r.pickupLocationId()));
         v.put("drop", point(r.dropLocationId()));
+        if (r.dropPinEncrypted() != null) {
+            v.put("dropUsesCurrentLocation", true);
+        }
         v.put("distanceM", r.distanceM());
         v.put("notes", r.notes());
         v.put("deliverBy", r.deliverBy());
@@ -123,6 +131,17 @@ public class RequestViews {
         v.put("deliveredAt", r.deliveredAt());
         v.put("cancelledAt", r.cancelledAt());
         return v;
+    }
+
+    // Only the detail GET includes the pin. POST responses are stored for idempotent retries.
+    void includeDropPin(RequestRow r, Map<String, Object> v, boolean asRequester) {
+        if (!asRequester && !"PICKED_UP".equals(r.status())) {
+            return;
+        }
+        String pin = crypto.decrypt(r.dropPinEncrypted());
+        if (pin != null) {
+            v.put("dropCoordinates", Json.read(pin, Coordinates.class));
+        }
     }
 
     private Map<String, Object> parcel(RequestRow r) {

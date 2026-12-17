@@ -296,7 +296,9 @@ Request:
 ```
 | Field | Rules |
 |---|---|
-| `pickupId`, `dropId` | required, different, active locations |
+| `pickupId` | required, active pickup point |
+| `dropId` | active drop point, different from pickup. Send this or `dropCoordinates` |
+| `dropCoordinates` | `{"lat":10.7286,"lng":79.0188}` from the requester's current location. Must be within 150 m of an active campus drop point. Send this or `dropId` |
 | `category` | required, enum |
 | `sizeClass` | required, enum |
 | `itemEstimatePaise` | **required for FOOD/ESSENTIALS** (> 0, ≤ server max); **must be omitted/0 for PARCEL/OTHER** |
@@ -320,7 +322,9 @@ Response `200`:
 ```
 Render `lines` as the fare breakdown; `totalPaise` is what the user will pay. (`itemHoldPaise` = item estimate + buffer, held until the real bill.)
 
-Errors: `400 VALIDATION_FAILED`, `422 ROUTE_NOT_SUPPORTED`.
+For GPS quotes, `dropArea` names the nearby campus point used for pricing and access restrictions. The quote locks the exact pin for order creation. `GET /v1/requests/{id}` returns `dropCoordinates` to the requester and, once picked up, to the assigned agent. The feed, order lists, and mutation responses carry only the nearby campus point and `dropUsesCurrentLocation`.
+
+Errors: `400 VALIDATION_FAILED`, `422 ROUTE_NOT_SUPPORTED`, `422 DROP_OUTSIDE_CAMPUS`.
 
 ---
 
