@@ -27,6 +27,14 @@ public class RequestRepository {
                 .query(RequestRow.MAPPER).optional().orElseThrow(ApiException::notFound);
     }
 
+    /** Starts the pickup window on acceptance or when a top-up clears. The caller holds the request lock. */
+    public void startPickupWindow(UUID id) {
+        jdbc.sql("""
+                UPDATE delivery_request SET pickup_reminder_at = now() + interval '5 minutes',
+                       pickup_deadline_at = now() + interval '12 minutes', pickup_delay_reason = NULL
+                WHERE id = :id""").param("id", id).update();
+    }
+
     /** Append-only timeline (status_event). */
     public void event(UUID requestId, String from, String to, UUID actorId, String actorRole, String reason) {
         jdbc.sql("""

@@ -21,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
@@ -31,8 +32,11 @@ import java.util.UUID;
 public class AgentFlowService {
 
     public enum HandoverResult { DELIVERED, WRONG_CODE, LOCKED }
+    public enum PickupDelayReason { PICKUP_NOT_READY, QUEUE, OTHER }
 
     private static final Set<String> NO_STRIKE_REASONS = Set.of("PRICE_MISMATCH", "REQUESTER_ASKED");
+    private static final Duration PICKUP_EXTENSION = Duration.ofMinutes(5);
+    private static final String PICKUP_TIMEOUT = "PICKUP_TIMEOUT";
 
     private final JdbcClient jdbc;
     private final RequestRepository requests;
@@ -124,6 +128,7 @@ public class AgentFlowService {
                 if (updated == 0) {
                     return false;
                 }
+                requests.startPickupWindow(requestId);
                 jdbc.sql("""
                         INSERT INTO assignment_history (id, request_id, agent_id, accepted_at)
                         VALUES (:id, :r, :a, now())""")
@@ -150,7 +155,7 @@ public class AgentFlowService {
             throw ApiException.conflict("SELF_ACCEPT", "You can't deliver your own request");
         }
         if (r.excludedAgentIds().contains(agentId)) {
-            throw ApiException.conflict("ALREADY_TAKEN", "You already cancelled this request once");
+            throw ApiException.conflict("ALREADY_TAKEN", "You can no longer accept this request");
         }
         throw ApiException.conflict("ALREADY_TAKEN", "Request already accepted");
     }
@@ -171,15 +176,25 @@ public class AgentFlowService {
         if (!NO_STRIKE_REASONS.contains(code)) {
             strikes.agentStrike(agentId, r.id(), "AGENT_CANCEL");
         }
+        return releaseBeforePickup(r, agentId, "AGENT", "agent cancelled: " + code);
+    }
 
+    private RequestRow releaseBeforePickup(RequestRow r, UUID actorId, String actorRole, String reason) {
+        boolean timedOut = PICKUP_TIMEOUT.equals(reason);
+        UUID agentId = r.agentId();
         if (r.reopenCount() + 1 > props.limits().maxReopens()) {
             jdbc.sql("""
-                    UPDATE delivery_request SET status = 'CANCELLED', cancelled_at = now(), cancel_reason = 'TOO_MANY_REOPENS',
+                    UPDATE delivery_request SET status = 'CANCELLED', cancelled_at = now(), cancel_reason = :reason,
                            cancelled_by = 'SYSTEM', otp_hash = NULL, otp_cipher = NULL, version = version + 1, updated_at = now()
-                    WHERE id = :id""").param("id", r.id()).update();
-            requests.event(r.id(), r.status(), "CANCELLED", agentId, "AGENT", "too many re-opens");
+                    WHERE id = :id""").param("reason", timedOut ? reason : "TOO_MANY_REOPENS").param("id", r.id()).update();
+            requests.event(r.id(), r.status(), "CANCELLED", actorId, actorRole, timedOut ? reason : "too many re-opens");
             long refunded = money.refundAllRemaining(r.id(), "CANCEL");
-            notifier.cancelled(requests.find(r.id()).orElseThrow(), refunded, false);
+            RequestRow cancelled = requests.find(r.id()).orElseThrow();
+            notifier.cancelled(cancelled, refunded, false);
+            if (timedOut) {
+                notifier.pickupAssignmentEnded(cancelled, agentId);
+            }
+            return cancelled;
         } else {
             // Re-open the same order (payment and Live Activity stay valid), exclude this agent, restart the timer.
             jdbc.sql("""
@@ -187,14 +202,67 @@ public class AgentFlowService {
                            excluded_agent_ids = array_append(excluded_agent_ids, :agent), reopen_count = reopen_count + 1,
                            otp_hash = NULL, otp_cipher = NULL, otp_attempts = 0, actual_bill_paise = NULL,
                            bill_photo_key = NULL, topup_paise = 0, topup_requested_at = NULL,
+                           pickup_reminder_at = NULL, pickup_deadline_at = NULL, pickup_delay_reason = NULL,
                            version = version + 1, updated_at = now()
                     WHERE id = :id""").param("agent", agentId).param("id", r.id()).update();
-            requests.event(r.id(), r.status(), "OPEN", agentId, "AGENT", "agent cancelled: " + code);
+            requests.event(r.id(), r.status(), "OPEN", actorId, actorRole, reason);
             RequestRow reopened = requests.find(r.id()).orElseThrow();
-            notifier.reopened(reopened);
-            notifier.opened(reopened);
+            if (timedOut) {
+                notifier.pickupAssignmentEnded(reopened, agentId);
+                notifier.pickupReopened(reopened);
+            } else {
+                notifier.reopened(reopened);
+                notifier.opened(reopened);
+            }
+            return reopened;
         }
-        return requests.find(r.id()).orElseThrow();
+    }
+
+    @Transactional
+    public Instant reportPickupDelay(UUID requestId, UUID agentId, PickupDelayReason reason) {
+        RequestRow r = lockAssigned(requestId, agentId);
+        Instant deadline = r.pickupDeadlineAt();
+        if (!"ACCEPTED".equals(r.status()) || deadline == null || !deadline.isAfter(clock.instant())) {
+            throw ApiException.conflict("PICKUP_DELAY_UNAVAILABLE", "The pickup window has closed");
+        }
+        // Keep the first reason and deadline if the same action is retried.
+        if (r.pickupDelayReason() != null) {
+            return deadline;
+        }
+        Instant extended = deadline.plus(PICKUP_EXTENSION);
+        jdbc.sql("""
+                UPDATE delivery_request SET pickup_deadline_at = :deadline, pickup_delay_reason = :reason,
+                       version = version + 1, updated_at = now() WHERE id = :id""")
+                .param("deadline", Db.ts(extended)).param("reason", reason.name()).param("id", r.id()).update();
+        requests.event(r.id(), "ACCEPTED", "ACCEPTED", agentId, "AGENT", "PICKUP_DELAY:" + reason.name());
+        notifier.pickupDelayed(r);
+        return extended;
+    }
+
+    @Transactional
+    public void checkPickupTimer(UUID requestId) {
+        RequestRow r = requests.lock(requestId);
+        if (!"ACCEPTED".equals(r.status()) || r.agentId() == null || r.pickupDeadlineAt() == null) {
+            return;
+        }
+        Instant now = clock.instant();
+        if (!r.pickupDeadlineAt().isAfter(now)) {
+            if (r.topupPaid()) {
+                // A paid top-up is tied to this agent's submitted bill and may already cover purchased goods.
+                requests.setStatus(r.id(), "ACCEPTED", "DISPUTED");
+                requests.clearOtp(r.id());
+                requests.event(r.id(), "ACCEPTED", "DISPUTED", null, "SYSTEM", PICKUP_TIMEOUT);
+                notifier.disputed(requests.find(r.id()).orElseThrow(), "Pickup stalled after a paid top-up.");
+                return;
+            }
+            requestService.closeAssignment(r.id(), r.agentId(), PICKUP_TIMEOUT);
+            releaseBeforePickup(r, null, "SYSTEM", PICKUP_TIMEOUT);
+        } else if (r.pickupReminderAt() != null && !r.pickupReminderAt().isAfter(now)) {
+            jdbc.sql("""
+                    UPDATE delivery_request SET pickup_reminder_at = NULL, version = version + 1, updated_at = now()
+                    WHERE id = :id""").param("id", r.id()).update();
+            notifier.pickupReminder(r);
+        }
     }
 
     // ------------------------------------------------------------------ pickup (+ bill, top-up) (§1.1)

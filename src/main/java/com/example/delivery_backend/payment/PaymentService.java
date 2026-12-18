@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Map;
@@ -32,14 +33,16 @@ public class PaymentService {
     private final RequestRepository requests;
     private final MoneyService money;
     private final Notifier notifier;
+    private final TransactionTemplate tx;
 
     public PaymentService(JdbcClient jdbc, PaymentGateway gateway, RequestRepository requests, MoneyService money,
-                          Notifier notifier) {
+                          Notifier notifier, TransactionTemplate tx) {
         this.jdbc = jdbc;
         this.gateway = gateway;
         this.requests = requests;
         this.money = money;
         this.notifier = notifier;
+        this.tx = tx;
     }
 
     public String keyId() {
@@ -97,8 +100,12 @@ public class PaymentService {
     /**
      * Idempotent capture transition. Safe to call any number of times from the app, webhooks and reconciliation.
      */
-    @Transactional
     public void markCaptured(String orderId, String paymentId, long amountPaise, String method) {
+        // Verification and reconciliation also call this method from within this service.
+        tx.executeWithoutResult(s -> capture(orderId, paymentId, amountPaise, method));
+    }
+
+    private void capture(String orderId, String paymentId, long amountPaise, String method) {
         PaymentRow payment = jdbc.sql("SELECT * FROM payment WHERE razorpay_order_id = :o FOR UPDATE")
                 .param("o", orderId).query(PaymentRow.MAPPER).optional().orElse(null);
         if (payment == null) {
@@ -139,6 +146,7 @@ public class PaymentService {
                     UPDATE delivery_request SET status = 'ACCEPTED', topup_paid = true, version = version + 1,
                            updated_at = now() WHERE id = :id""")
                     .param("id", r.id()).update();
+            requests.startPickupWindow(r.id());
             requests.event(r.id(), "AWAITING_TOPUP", "ACCEPTED", r.requesterId(), "SYSTEM", "top-up paid");
             notifier.accepted(requests.find(r.id()).orElseThrow());
         } else {

@@ -63,6 +63,9 @@ public class RequestController {
     public record PickupBody(@Size(max = 200) String billPhotoKey, @Positive Long actualBillPaise) {
     }
 
+    public record PickupDelayBody(@NotNull AgentFlowService.PickupDelayReason reason) {
+    }
+
     public record HandoverBody(@NotBlank @Pattern(regexp = "\\d{4}") String otp) {
     }
 
@@ -155,6 +158,12 @@ public class RequestController {
     public Map<String, Object> agentCancel(AuthPrincipal principal, @PathVariable UUID id,
                                            @Valid @RequestBody(required = false) AgentCancelBody body) {
         return agentFlow.ok(agentFlow.agentCancel(id, principal.userId(), body == null ? null : body.reason()));
+    }
+
+    @PostMapping("/v1/requests/{id}/pickup-delay")
+    public Map<String, Instant> pickupDelay(AuthPrincipal principal, @PathVariable UUID id,
+                                             @Valid @RequestBody PickupDelayBody body) {
+        return Map.of("pickupDeadlineAt", agentFlow.reportPickupDelay(id, principal.userId(), body.reason()));
     }
 
     @PostMapping("/v1/requests/{id}/pickup")

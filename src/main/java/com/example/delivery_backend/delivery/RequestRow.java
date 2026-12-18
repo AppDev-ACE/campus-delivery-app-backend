@@ -61,7 +61,10 @@ public record RequestRow(
         Instant createdAt,
         Instant updatedAt,
         boolean sharePhone,
-        byte[] dropPinEncrypted
+        byte[] dropPinEncrypted,
+        Instant pickupReminderAt,
+        Instant pickupDeadlineAt,
+        String pickupDelayReason
 ) {
 
     public static final Set<String> ACTIVE = Set.of("PAYMENT_PENDING", "OPEN", "ACCEPTED", "AWAITING_TOPUP", "PICKED_UP", "DISPUTED");
@@ -119,7 +122,10 @@ public record RequestRow(
             Db.instant(rs, "created_at"),
             Db.instant(rs, "updated_at"),
             rs.getBoolean("share_phone"),
-            rs.getBytes("drop_pin_encrypted"));
+            rs.getBytes("drop_pin_encrypted"),
+            Db.instant(rs, "pickup_reminder_at"),
+            Db.instant(rs, "pickup_deadline_at"),
+            rs.getString("pickup_delay_reason"));
 
     public boolean isFinal() {
         return FINAL.contains(status);

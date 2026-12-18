@@ -62,6 +62,11 @@ public class RequestViews {
         }
         v.put("cancelReason", r.cancelReason());
         v.put("cancelledBy", r.cancelledBy());
+        if ("ACCEPTED".equals(r.status()) && r.pickupDelayReason() != null) {
+            v.put("pickupDelayed", true);
+        } else if ("OPEN".equals(r.status()) && r.reopenCount() > 0) {
+            v.put("findingReplacement", true);
+        }
         return v;
     }
 
@@ -83,6 +88,11 @@ public class RequestViews {
         v.put("actualBillPaise", r.actualBillPaise());
         v.put("topupPaise", r.topupPaise());
         v.put("topupPaid", r.topupPaid());
+        if ("ACCEPTED".equals(r.status()) && r.pickupDeadlineAt() != null) {
+            v.put("pickupDeadlineAt", r.pickupDeadlineAt());
+            v.put("pickupDelayed", r.pickupDelayReason() != null);
+            v.put("pickupReminderSent", r.pickupReminderAt() == null);
+        }
         return v;
     }
 

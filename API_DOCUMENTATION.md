@@ -679,7 +679,7 @@ All take the request `{id}` in the path and require the caller to be the **assig
 
 Typical happy path: `accept` → `pickup` → `arrived` → (requester shows OTP) → `handover`.
 
-All of these (except `accept` and `pickup`) return the small object:
+All of these (except `accept`, `pickup`, and `pickup-delay`) return the small object:
 ```json
 { "id": "uuid", "status": "PICKED_UP", "version": 7 }
 ```
@@ -696,6 +696,12 @@ Agent gives up before pickup (`ACCEPTED` or `AWAITING_TOPUP`). The request is re
 ```
 `reason` ∈ `PRICE_MISMATCH`, `REQUESTER_ASKED`, `CANT_REACH`, `EMERGENCY`, `OTHER` (default `OTHER`). `PRICE_MISMATCH` and `REQUESTER_ASKED` carry no strike; the others add a strike to the agent. Use `PRICE_MISMATCH` when the bill is too high.
 Errors: `409 INVALID_STATE`.
+
+### `POST /v1/requests/{id}/pickup-delay`
+
+While `ACCEPTED`, the assigned agent can report a delay before the pickup deadline. Send `{"reason":"PICKUP_NOT_READY"}` with `PICKUP_NOT_READY`, `QUEUE`, or `OTHER`. The first report adds five minutes and notifies the requester. Repeated reports during the same pickup window return the same deadline in `pickupDeadlineAt`.
+
+The agent view includes `pickupDeadlineAt`, `pickupReminderSent`, and `pickupDelayed` while the pickup timer is running. A report after expiry or outside the pickup window returns `409 PICKUP_DELAY_UNAVAILABLE`.
 
 ### `POST /v1/requests/{id}/pickup`
 Mark the item as picked up.

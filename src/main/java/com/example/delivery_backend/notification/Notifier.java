@@ -31,7 +31,15 @@ public class Notifier {
     }
 
     public void opened(RequestRow r) {
-        push(r.requesterId(), r, "order_updates", "Looking for an agent…", "We've told agents near " + pickup(r));
+        opened(r, "Looking for an agent…", "We've told agents near " + pickup(r));
+    }
+
+    public void pickupReopened(RequestRow r) {
+        opened(r, "Finding another agent", "Pickup wasn't confirmed in time. Your order is open to other agents.");
+    }
+
+    private void opened(RequestRow r, String title, String body) {
+        push(r.requesterId(), r, "order_updates", title, body);
         liveActivity(r, 1, "Finding agent", null, false);
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("requestId", r.id());
@@ -57,6 +65,21 @@ public class Notifier {
         push(r.requesterId(), r, "order_updates", "Bill is " + rupees(r.topupPaise()) + " higher",
                 "Approve the extra amount so " + firstName(r.agentId()) + " can buy your order");
         push(r.agentId(), r, "order_updates", "Waiting for approval", "The requester has been asked to approve the bill");
+    }
+
+    public void pickupReminder(RequestRow r) {
+        push(r.agentId(), r, "order_updates", "Pickup reminder",
+                "Open the delivery to confirm pickup or tell the requester you're delayed.");
+    }
+
+    public void pickupDelayed(RequestRow r) {
+        push(r.requesterId(), r, "order_updates", "Pickup is delayed",
+                "Your agent has asked for five more minutes to pick up your order.");
+    }
+
+    public void pickupAssignmentEnded(RequestRow r, UUID formerAgent) {
+        push(formerAgent, r, "order_updates", "Pickup window ended",
+                "Your assignment ended because pickup wasn't confirmed in time.");
     }
 
     public void pickedUp(RequestRow r) {
@@ -168,7 +191,12 @@ public class Notifier {
         p.put("body", body);
         p.put("collapseKey", collapseKey);
         Map<String, Object> data = new LinkedHashMap<>(Map.of("type", type, "requestId", r.id().toString(),
-                "status", r.status(), "role", userId.equals(r.requesterId()) ? "REQUESTER" : "AGENT"));
+                "status", r.status()));
+        if (userId.equals(r.requesterId())) {
+            data.put("role", "REQUESTER");
+        } else if (userId.equals(r.agentId())) {
+            data.put("role", "AGENT");
+        }
         if (chatMessageId != null) {
             data.put("chatMessageId", chatMessageId.toString());
         }

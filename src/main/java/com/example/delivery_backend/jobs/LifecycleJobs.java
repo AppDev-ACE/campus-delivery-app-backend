@@ -2,6 +2,7 @@ package com.example.delivery_backend.jobs;
 
 import com.example.delivery_backend.agent.AgentService;
 import com.example.delivery_backend.common.AppProperties;
+import com.example.delivery_backend.delivery.AgentFlowService;
 import com.example.delivery_backend.delivery.RequestRepository;
 import com.example.delivery_backend.delivery.RequestRow;
 import com.example.delivery_backend.delivery.RequestService;
@@ -37,6 +38,7 @@ public class LifecycleJobs {
     private final JdbcClient jdbc;
     private final RequestRepository requests;
     private final RequestService requestService;
+    private final AgentFlowService agentFlow;
     private final MoneyService money;
     private final Notifier notifier;
     private final OutboxDispatcher outbox;
@@ -49,10 +51,12 @@ public class LifecycleJobs {
 
     public LifecycleJobs(JdbcClient jdbc, RequestRepository requests, RequestService requestService, MoneyService money,
                          Notifier notifier, OutboxDispatcher outbox, WebhookService webhooks, PaymentService payments,
-                         AgentService agents, QuoteService quotes, AppProperties props, TransactionTemplate tx) {
+                         AgentService agents, QuoteService quotes, AppProperties props, TransactionTemplate tx,
+                         AgentFlowService agentFlow) {
         this.jdbc = jdbc;
         this.requests = requests;
         this.requestService = requestService;
+        this.agentFlow = agentFlow;
         this.money = money;
         this.notifier = notifier;
         this.outbox = outbox;
@@ -79,6 +83,7 @@ public class LifecycleJobs {
         guarded("payment-timeout", this::paymentTimeouts);
         guarded("open-expiry", this::openExpiry);
         guarded("topup-timeout", this::topupTimeouts);
+        guarded("pickup-timer", this::pickupTimers);
         guarded("presence", agents::expirePresence);
     }
 
@@ -126,10 +131,14 @@ public class LifecycleJobs {
                     if (!"OPEN".equals(r.status())) {
                         return;
                     }
-                    jdbc.sql("""
+                    int expired = jdbc.sql("""
                             UPDATE delivery_request SET status = 'EXPIRED', cancelled_at = now(), cancel_reason = 'NO_AGENT',
-                                   cancelled_by = 'SYSTEM', version = version + 1, updated_at = now() WHERE id = :id""")
-                            .param("id", id).update();
+                                   cancelled_by = 'SYSTEM', version = version + 1, updated_at = now()
+                            WHERE id = :id AND open_since < now() - make_interval(secs => :s)""")
+                            .param("id", id).param("s", props.timers().openExpiry().toSeconds()).update();
+                    if (expired == 0) {
+                        return;
+                    }
                     requests.event(id, "OPEN", "EXPIRED", null, "SYSTEM", "no agent accepted in time");
                     money.refundAllRemaining(id, "EXPIRE");
                     notifier.expired(requests.find(id).orElseThrow());
@@ -147,8 +156,21 @@ public class LifecycleJobs {
                 });
     }
 
+    int pickupTimers() {
+        List<UUID> ids = jdbc.sql("""
+                SELECT id FROM delivery_request
+                WHERE status = 'ACCEPTED' AND pickup_deadline_at IS NOT NULL
+                  AND LEAST(pickup_reminder_at, pickup_deadline_at) <= now()
+                ORDER BY LEAST(pickup_reminder_at, pickup_deadline_at) LIMIT 200""").query(UUID.class).list();
+        return each(ids, agentFlow::checkPickupTimer);
+    }
+
     private int each(String selectSql, long seconds, Consumer<UUID> action) {
         List<UUID> ids = jdbc.sql(selectSql + " LIMIT 200").param("s", seconds).query(UUID.class).list();
+        return each(ids, action);
+    }
+
+    private int each(List<UUID> ids, Consumer<UUID> action) {
         int done = 0;
         for (UUID id : ids) {
             try {
