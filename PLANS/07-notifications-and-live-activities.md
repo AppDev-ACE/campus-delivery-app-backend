@@ -26,6 +26,7 @@ Every side effect is produced by the **outbox dispatcher** (doc 12), never insid
 | OPEN (paid) | "Looking for an agent…" | broadcast to online agents | 1 · Finding agent |
 | ACCEPTED | "Ravi is picking up your order" | — | 2 · Agent assigned |
 | AWAITING_TOPUP | "Bill is ₹20 higher. Approve?" (actionable) | "Waiting for requester approval" | 2 (sub-state) |
+| Top-up paid (back to ACCEPTED) | "Extra amount paid · Ravi is buying your order at Canteen A" | "Bill approved · Buy the order, then confirm pickup" | 2 (update, never a second start) |
 | PICKED_UP | "Order picked up from Canteen A" | — | 3 · On the way |
 | Agent taps "I've arrived" | "Ravi has arrived at Hostel II. Open app for your code" | — | 4 · Arrived |
 | DELIVERED | "Order delivered", then 10 min later "How was your delivery?" unless already rated | "₹156.90 earned, settles after hold" | end (dismiss after 15 min) |
@@ -129,3 +130,36 @@ Not needed in the MVP (no continuous GPS). In Phase 2 with opt-in GPS, use a `fo
 - Android gets a data-only `LIVE_ACTIVITY` message (`priority HIGH`, `ttl 900s`, `collapse_key la_{id}`). `OrderCardMessagingService` replaces React Native Firebase's service and draws that type natively. React Native Firebase's receiver still boots its (no-op) headless JS handler for background data pushes; the card doesn't depend on it.
 - Android holds one card at a time: a new acceptance takes the slot, and the app's sync keeps the card already shown.
 - A swipe from Recents ends the card on both platforms (see the app README). The server keeps sending; a card that is gone just ignores updates.
+
+## 9. Requester order updates: delivery guarantees (2026-12-19)
+
+The requester is told at every step: **accepted** (`Notifier.accepted`), **picked up** (`pickedUp`), **arrived** (`arrived`), **delivered** (`delivered`, then the rating reminder), plus top-up, delay, re-open, cancel, expiry and dispute. `RequesterOrderPushesTest` drives accept → pickup → arrived → handover over HTTP and asserts all four reach the requester's phone in order and are listed in their inbox.
+
+```
+ agent action (HTTP)                       dispatcher, every 1 s                         phone
+ ───────────────────                       ─────────────────────                         ─────
+ BEGIN                                     SELECT … FOR UPDATE SKIP LOCKED (oldest first)
+   UPDATE delivery_request.status          ├─ INSERT user_notification (id = event id,   → Home bell list
+   INSERT status_event                     │       created_at = event time) ON CONFLICT
+   INSERT outbox_event (PUSH, LIVE_ACT…)   ├─ newer update for this order already sent?
+ COMMIT                                    │      yes → skip devices (still listed)
+                                           └─ FCM HTTP v1 → each device token             → tray / banner
+                                                 fail → backoff 2^n s (max 10 min), 12 tries → dead + ALERT log
+```
+
+**Guarantees**
+- **No lost update.** The push is written to `outbox_event` in the same transaction as the status change (`AgentFlowService.accept`'s `tx.execute`, `pickup`, `arrived`, `handoverTx` → `settle`, `PaymentService.capture`). If the status commits, the push will be sent. If it rolls back, nothing is sent.
+- **At least once, then deduplicated.** The dispatcher retries until FCM accepts or 12 attempts pass. A retry can reach a phone that already has the push, so every order update uses `collapse_key`/`tag`/`apns-collapse-id` = `req_{id}`: the phone shows one current line per order, never a stack.
+- **Never stale.** Because updates replace each other, an older update that failed and is retried after a newer one went out would overwrite it ("Picked up" after "Delivered"). Before sending a `REQUEST_UPDATE`, `OutboxDispatcher.superseded` checks for a newer processed update to the same user and order and skips the devices if there is one (index `ix_outbox_aggregate`). Newer means the order's `version` in the push data first: it is bumped under the row lock, so it orders steps even when two transactions overlap and `created_at` (the transaction's start) does not. `created_at`, then `id`, break ties within one version. Pushes queued before `version` was sent count as `-1`.
+- **Durable history.** Every push is also stored in `user_notification`, keyed by its event so retries add nothing, and dated by the event so the list keeps the real order. A phone with notifications denied, no token, or offline past FCM's window still sees every step under the Home bell.
+- **Fast.** The dispatcher runs every second. FCM is sent at high priority (`android.priority HIGH`, `apns-priority 10`) on the `order_updates` channel (importance high).
+- **In the app.** A push received in the foreground shows the in-app banner, refreshes the bell count, and reloads an open order screen at once rather than on its 8 s poll.
+- **No PII beyond §2.** First names and campus point names only, never the handover code. `data` carries `type, requestId, status, version, role`.
+
+**Known limits**
+- Nothing reaches a phone until `FIREBASE_SERVICE_ACCOUNT_FILE` is set (otherwise `LoggingPushSender` only logs), the APNs key is uploaded to Firebase, and the student allows notifications. The inbox still records every step.
+- A retry after a partial failure re-sends to every phone of that user, including ones that already got it. The collapse key keeps one line, but Android may sound again.
+- Dead events are only logged (`ALERT outbox event … dead`). Wire that log to paging before launch.
+- Topic broadcasts to agents are not personal and are not in the inbox.
+- `user_notification` rows are kept 90 days, and removed on account deletion.
+

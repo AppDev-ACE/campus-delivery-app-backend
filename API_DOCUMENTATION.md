@@ -239,7 +239,7 @@ Request:
 
 Response `204`. Call on login and whenever the FCM token refreshes.
 
-Pushes carry string `data`: `type` (`REQUEST_UPDATE`, `CHAT`, `RATE_AGENT` or `KYC`), and for all but `KYC` also `requestId`, `status` and `role` (`REQUESTER` or `AGENT`, the recipient's side of the order). `RATE_AGENT` goes to the requester 10 min after handover, unless they have already rated. Chat pushes include `chatMessageId` and go to the other participant’s devices. The app suppresses the in-app banner only while the matching conversation is open. The server only logs pushes until `FIREBASE_SERVICE_ACCOUNT_FILE` is set.
+Pushes carry string `data`: `type` (`REQUEST_UPDATE`, `CHAT`, `RATE_AGENT` or `KYC`), and for all but `KYC` also `requestId`, `status`, `version` and `role` (`REQUESTER` or `AGENT`, the recipient's side of the order). `RATE_AGENT` goes to the requester 10 min after handover, unless they have already rated. Chat pushes include `chatMessageId` and go to the other participant’s devices. The app suppresses the in-app banner only while the matching conversation is open. The server only logs pushes until `FIREBASE_SERVICE_ACCOUNT_FILE` is set.
 
 ### `GET /v1/notifications`
 The pushes sent to the caller, newest first, for the list behind the Home bell. `?limit=` 1–100, default 50.
@@ -249,7 +249,7 @@ The pushes sent to the caller, newest first, for the list behind the Home bell. 
                "createdAt": "2026-12-19T08:00:00Z", "read": false } ],
   "unread": 1 }
 ```
-`data` is the push's own `data`, so a tap opens the same page as tapping the push. Each push is listed when it is sent (a rating reminder only if it is still sent). Agent topic broadcasts (new request, taken) are not listed. Rows are removed after 90 days and when the account is deleted.
+`data` is the push's own `data`, so a tap opens the same page as tapping the push. `createdAt` is when the event happened, so a retried push keeps its place. Each push is listed when it is sent (a rating reminder only if it is still sent). Agent topic broadcasts (new request, taken) are not listed. Rows are removed after 90 days and when the account is deleted.
 
 ### `POST /v1/notifications/read`
 Marks all of the caller's notifications read. Response `204`.

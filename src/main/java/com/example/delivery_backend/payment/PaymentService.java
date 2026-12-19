@@ -148,7 +148,7 @@ public class PaymentService {
                     .param("id", r.id()).update();
             requests.startPickupWindow(r.id());
             requests.event(r.id(), "AWAITING_TOPUP", "ACCEPTED", r.requesterId(), "SYSTEM", "top-up paid");
-            notifier.accepted(requests.find(r.id()).orElseThrow());
+            notifier.topupPaid(requests.find(r.id()).orElseThrow());
         } else {
             lateCapture(r, payment, amountPaise);
         }

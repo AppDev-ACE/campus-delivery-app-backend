@@ -71,6 +71,15 @@ public class Notifier {
                 "Open the app to approve or decline");
     }
 
+    /** The requester paid the higher bill: the order is back with the same agent, who can now buy it. */
+    public void topupPaid(RequestRow r) {
+        String agent = firstName(r.agentId());
+        push(r.requesterId(), r, "order_updates", "Extra amount paid", agent + " is buying your order at " + pickup(r));
+        push(r.agentId(), r, "order_updates", "Bill approved", "Buy the order, then confirm pickup");
+        // Same card, same stage: never a second start, and the order was never open to other agents.
+        liveActivity(r, 2, "Agent assigned", agent, false, false, "Extra amount paid", agent + " is buying your order");
+    }
+
     public void pickupReminder(RequestRow r) {
         push(r.agentId(), r, "order_updates", "Pickup reminder",
                 "Open the delivery to confirm pickup or tell the requester you're delayed.");
@@ -195,7 +204,7 @@ public class Notifier {
         p.put("body", body);
         p.put("collapseKey", collapseKey);
         Map<String, Object> data = new LinkedHashMap<>(Map.of("type", type, "requestId", r.id().toString(),
-                "status", r.status()));
+                "status", r.status(), "version", r.version()));
         if (userId.equals(r.requesterId())) {
             data.put("role", "REQUESTER");
         } else if (userId.equals(r.agentId())) {

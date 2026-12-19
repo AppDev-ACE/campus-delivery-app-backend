@@ -1,5 +1,6 @@
 package com.example.delivery_backend.notification;
 
+import com.example.delivery_backend.common.Db;
 import com.example.delivery_backend.common.Json;
 import com.example.delivery_backend.payment.MoneyService;
 import org.slf4j.Logger;
@@ -22,7 +23,7 @@ public class OutboxDispatcher {
     private static final Logger log = LoggerFactory.getLogger(OutboxDispatcher.class);
     private static final int MAX_ATTEMPTS = 12;
 
-    private record Event(UUID id, String type, String payload, int attempts) {
+    private record Event(UUID id, String type, String payload, int attempts, java.time.Instant createdAt) {
     }
 
     private final JdbcClient jdbc;
@@ -45,16 +46,17 @@ public class OutboxDispatcher {
         for (int i = 0; i < 100; i++) {
             Boolean any = tx.execute(s -> {
                 Event e = jdbc.sql("""
-                        SELECT id, type, payload::text, attempts FROM outbox_event
+                        SELECT id, type, payload::text, attempts, created_at FROM outbox_event
                         WHERE processed_at IS NULL AND NOT dead AND available_at <= now()
                         ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED""")
-                        .query((rs, n) -> new Event(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getInt(4)))
+                        .query((rs, n) -> new Event(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                                rs.getInt(4), Db.instant(rs, "created_at")))
                         .optional().orElse(null);
                 if (e == null) {
                     return false;
                 }
                 try {
-                    dispatch(e.id(), e.type(), Json.map(e.payload()));
+                    dispatch(e, Json.map(e.payload()));
                     jdbc.sql("UPDATE outbox_event SET processed_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = :id")
                             .param("id", e.id()).update();
                 } catch (RuntimeException ex) {
@@ -83,13 +85,13 @@ public class OutboxDispatcher {
     }
 
     @SuppressWarnings("unchecked")
-    private void dispatch(UUID eventId, String type, Map<String, Object> p) {
-        switch (type) {
-            case Outbox.PUSH -> sendPush(eventId, p);
+    private void dispatch(Event e, Map<String, Object> p) {
+        switch (e.type()) {
+            case Outbox.PUSH -> sendPush(e, p);
             case Outbox.RATING_REMINDER -> {
                 Map<String, Object> data = (Map<String, Object>) p.get("data");
                 if (awaitsRating(UUID.fromString((String) data.get("requestId")))) {
-                    sendPush(eventId, p);
+                    sendPush(e, p);
                 }
             }
             case Outbox.BROADCAST_NEW_REQUEST -> {
@@ -108,22 +110,61 @@ public class OutboxDispatcher {
             case Outbox.TRANSFER_REVERSE -> money.executeReverse(UUID.fromString((String) p.get("transferId")),
                     ((Number) p.get("amountPaise")).longValue());
             case Outbox.OPS_ALERT -> alerts.send(String.valueOf(p.get("requestId")), String.valueOf(p.get("reason")));
-            default -> throw new IllegalStateException("Unknown outbox event type " + type);
+            default -> throw new IllegalStateException("Unknown outbox event type " + e.type());
         }
     }
 
     @SuppressWarnings("unchecked")
-    private void sendPush(UUID eventId, Map<String, Object> p) {
+    private void sendPush(Event e, Map<String, Object> p) {
         UUID userId = UUID.fromString((String) p.get("userId"));
-        // Listed under the Home bell too. Keyed by the event, so a retry after a failed send adds nothing.
+        Map<String, Object> data = (Map<String, Object>) p.getOrDefault("data", Map.of());
+        // Listed under the Home bell too, in the order things happened. Keyed by the event, so a retry after a
+        // failed send adds nothing.
         jdbc.sql("""
-                INSERT INTO user_notification (id, user_id, title, body, data)
-                VALUES (:id, :u, :title, :body, cast(:data AS jsonb)) ON CONFLICT (id) DO NOTHING""")
-                .param("id", eventId).param("u", userId).param("title", String.valueOf(p.get("title")))
-                .param("body", (String) p.get("body")).param("data", Json.write(p.getOrDefault("data", Map.of())))
+                INSERT INTO user_notification (id, user_id, title, body, data, created_at)
+                VALUES (:id, :u, :title, :body, cast(:data AS jsonb), :at) ON CONFLICT (id) DO NOTHING""")
+                .param("id", e.id()).param("u", userId).param("title", String.valueOf(p.get("title")))
+                .param("body", (String) p.get("body")).param("data", Json.write(data)).param("at", Db.ts(e.createdAt()))
                 .update();
+        if (superseded(e, userId, data)) {
+            log.info("Outbox event {} skipped on devices: a newer update for this order was already sent", e.id());
+            return;
+        }
         push.sendToDevices(devices(userId), (String) p.get("channel"), (String) p.get("title"), (String) p.get("body"),
-                (String) p.get("collapseKey"), (Map<String, Object>) p.getOrDefault("data", Map.of()));
+                (String) p.get("collapseKey"), data);
+    }
+
+    /**
+     * Order updates share one collapse key per order, so each replaces the last on the phone. A retried older update
+     * must not replace a newer one that got through while it waited: "Picked up" arriving after "Delivered".
+     * Newer means a higher order version first: it is bumped under the row lock, so it orders the steps even when
+     * two transactions overlap and created_at (each transaction's start) does not. created_at, then id, break ties
+     * between pushes of one version and order pushes queued before version was sent (-1).
+     */
+    private boolean superseded(Event e, UUID userId, Map<String, Object> data) {
+        if (!"REQUEST_UPDATE".equals(data.get("type")) || data.get("requestId") == null) {
+            return false;
+        }
+        return Boolean.TRUE.equals(jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM outbox_event
+                    WHERE aggregate_id = :r AND type = 'PUSH' AND processed_at IS NOT NULL
+                      AND payload ->> 'userId' = :u AND payload -> 'data' ->> 'type' = 'REQUEST_UPDATE'
+                      AND (coalesce((payload -> 'data' ->> 'version')::int, -1), created_at, id) > (:v, :at, :id))""")
+                .param("r", UUID.fromString(String.valueOf(data.get("requestId")))).param("u", userId.toString())
+                .param("v", version(data)).param("at", Db.ts(e.createdAt())).param("id", e.id())
+                .query(Boolean.class).single());
+    }
+
+    private static int version(Map<String, Object> data) {
+        Object v = data.get("version");
+        if (v instanceof Number n) {
+            return n.intValue();
+        }
+        try {
+            return v == null ? -1 : Integer.parseInt(String.valueOf(v));
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
     }
 
     /** Same rule as TrustService.rate: only a DELIVERED order can be rated, and only once. */
