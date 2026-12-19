@@ -102,7 +102,8 @@ public class LifecycleJobs {
         guarded("cleanup", () -> quotes.deleteExpired()
                 + jdbc.sql("DELETE FROM idempotency_key WHERE created_at < now() - interval '24 hours'").update()
                 + jdbc.sql("DELETE FROM device_token WHERE last_seen_at < now() - interval '60 days'").update()
-                + jdbc.sql("DELETE FROM outbox_event WHERE processed_at < now() - interval '30 days'").update());
+                + jdbc.sql("DELETE FROM outbox_event WHERE processed_at < now() - interval '30 days'").update()
+                + jdbc.sql("DELETE FROM user_notification WHERE created_at < now() - interval '90 days'").update());
     }
 
     // ------------------------------------------------------------------ timers

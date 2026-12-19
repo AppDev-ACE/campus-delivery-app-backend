@@ -169,6 +169,7 @@ All `/v1` errors are `application/problem+json`:
 | 410 | `QUOTE_EXPIRED` | Quote > 5 min old or already used; fetch a new one |
 | 422 | `ROUTE_NOT_SUPPORTED` | No delivery between those points |
 | 422 | `BILL_TOO_HIGH` | Bill above allowed top-up |
+| 422 | `NOT_AT_PICKUP` | The agent's position is clearly away from the pickup point. Go there, then confirm pickup |
 | 422 | `OTP_INVALID` | Wrong handover code |
 | 422 | `UNDERAGE` | Agent < 18 |
 | 422 | `IDEMPOTENCY_MISMATCH` | Same key, different request |
@@ -239,6 +240,19 @@ Request:
 Response `204`. Call on login and whenever the FCM token refreshes.
 
 Pushes carry string `data`: `type` (`REQUEST_UPDATE`, `CHAT`, `RATE_AGENT` or `KYC`), and for all but `KYC` also `requestId`, `status` and `role` (`REQUESTER` or `AGENT`, the recipient's side of the order). `RATE_AGENT` goes to the requester 10 min after handover, unless they have already rated. Chat pushes include `chatMessageId` and go to the other participant’s devices. The app suppresses the in-app banner only while the matching conversation is open. The server only logs pushes until `FIREBASE_SERVICE_ACCOUNT_FILE` is set.
+
+### `GET /v1/notifications`
+The pushes sent to the caller, newest first, for the list behind the Home bell. `?limit=` 1–100, default 50.
+```json
+{ "items": [ { "id": "uuid", "title": "Agent assigned", "body": "Ravi is picking up your order",
+               "data": { "type": "REQUEST_UPDATE", "requestId": "uuid", "status": "ACCEPTED", "role": "REQUESTER" },
+               "createdAt": "2026-12-19T08:00:00Z", "read": false } ],
+  "unread": 1 }
+```
+`data` is the push's own `data`, so a tap opens the same page as tapping the push. Each push is listed when it is sent (a rating reminder only if it is still sent). Agent topic broadcasts (new request, taken) are not listed. Rows are removed after 90 days and when the account is deleted.
+
+### `POST /v1/notifications/read`
+Marks all of the caller's notifications read. Response `204`.
 
 ### `DELETE /v1/devices/{token}`
 Unregister on logout. `{token}` = the FCM token (URL-encode it). Response `204`.
@@ -709,24 +723,29 @@ The agent view includes `pickupDeadlineAt`, `pickupReminderSent`, and `pickupDel
 ### `POST /v1/requests/{id}/pickup`
 Mark the item as picked up.
 
-- **PARCEL / OTHER:** no body needed.
+- **Every category:** send the phone's position (`lat`, `lng`, `accuracyM`). The server compares it with the pickup point (see *Location check* below).
+- **PARCEL / OTHER:** no other fields needed.
 - **FOOD / ESSENTIALS:** the bill photo and amount are **required**.
 
 Request:
 ```json
-{ "billPhotoKey": "bills/<userId>/xxxx.jpg", "actualBillPaise": 26000 }
+{ "billPhotoKey": "bills/<userId>/xxxx.jpg", "actualBillPaise": 26000, "lat": 10.7292, "lng": 79.0196, "accuracyM": 8 }
 ```
 | Field | Rules |
 |---|---|
 | `billPhotoKey` | key from `POST /v1/uploads/bill` that this agent uploaded |
 | `actualBillPaise` | positive integer |
+| `lat`, `lng` | optional; the phone's latest reading. Without them the server uses the last heartbeat from the past 2 minutes |
+| `accuracyM` | optional, ≥ 0: the reading's accuracy radius in metres |
+
+Location check: the server refuses with `422 NOT_AT_PICKUP` only when the reading puts the agent more than 150 m from the pickup point even after allowing for its accuracy. A heartbeat counts as at least ±100 m and can never confirm presence. When GPS can't tell (no reading, accuracy worse than ±100 m, or a point without coordinates), pickup goes ahead and the order's timeline notes "location unverified", for support to review. The note, e.g. `at pickup: 34 m from pickup (±8 m)`, is the `reason` of the `PICKED_UP` event in the admin timeline.
 
 Outcomes:
 - Bill ≤ item budget → status `PICKED_UP`.
 - Bill above the hold → status `AWAITING_TOPUP` (requester is asked to pay the difference; they have ~10 min to accept or the order is cancelled and refunded).
 - Bill way too high → `422 BILL_TOO_HIGH`: cancel with `PRICE_MISMATCH`.
 
-Response `200`: agent-view request. Errors: `400 VALIDATION_FAILED`, `409 INVALID_STATE`, `422 BILL_TOO_HIGH`.
+Response `200`: agent-view request. Errors: `400 VALIDATION_FAILED`, `409 INVALID_STATE`, `422 BILL_TOO_HIGH`, `422 NOT_AT_PICKUP`.
 
 ### `POST /v1/requests/{id}/arrived`
 "I've reached the drop point." Status must be `PICKED_UP`. No body. Response: `{ id, status, version }`. Notifies the requester.

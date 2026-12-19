@@ -54,7 +54,7 @@ public class OutboxDispatcher {
                     return false;
                 }
                 try {
-                    dispatch(e.type(), Json.map(e.payload()));
+                    dispatch(e.id(), e.type(), Json.map(e.payload()));
                     jdbc.sql("UPDATE outbox_event SET processed_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = :id")
                             .param("id", e.id()).update();
                 } catch (RuntimeException ex) {
@@ -83,13 +83,13 @@ public class OutboxDispatcher {
     }
 
     @SuppressWarnings("unchecked")
-    private void dispatch(String type, Map<String, Object> p) {
+    private void dispatch(UUID eventId, String type, Map<String, Object> p) {
         switch (type) {
-            case Outbox.PUSH -> sendPush(p);
+            case Outbox.PUSH -> sendPush(eventId, p);
             case Outbox.RATING_REMINDER -> {
                 Map<String, Object> data = (Map<String, Object>) p.get("data");
                 if (awaitsRating(UUID.fromString((String) data.get("requestId")))) {
-                    sendPush(p);
+                    sendPush(eventId, p);
                 }
             }
             case Outbox.BROADCAST_NEW_REQUEST -> {
@@ -113,8 +113,15 @@ public class OutboxDispatcher {
     }
 
     @SuppressWarnings("unchecked")
-    private void sendPush(Map<String, Object> p) {
+    private void sendPush(UUID eventId, Map<String, Object> p) {
         UUID userId = UUID.fromString((String) p.get("userId"));
+        // Listed under the Home bell too. Keyed by the event, so a retry after a failed send adds nothing.
+        jdbc.sql("""
+                INSERT INTO user_notification (id, user_id, title, body, data)
+                VALUES (:id, :u, :title, :body, cast(:data AS jsonb)) ON CONFLICT (id) DO NOTHING""")
+                .param("id", eventId).param("u", userId).param("title", String.valueOf(p.get("title")))
+                .param("body", (String) p.get("body")).param("data", Json.write(p.getOrDefault("data", Map.of())))
+                .update();
         push.sendToDevices(devices(userId), (String) p.get("channel"), (String) p.get("title"), (String) p.get("body"),
                 (String) p.get("collapseKey"), (Map<String, Object>) p.getOrDefault("data", Map.of()));
     }
