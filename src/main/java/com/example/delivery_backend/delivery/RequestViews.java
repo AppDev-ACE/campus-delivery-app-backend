@@ -191,7 +191,18 @@ public class RequestViews {
 
     private Map<String, Object> point(UUID locationId) {
         return campus.location(locationId)
-                .map(l -> Map.<String, Object>of("id", l.id(), "name", l.name(), "zone", l.zone()))
+                .map(l -> {
+                    // Coordinates let the agent's app show how far they are from the point.
+                    Map<String, Object> p = new LinkedHashMap<>();
+                    p.put("id", l.id());
+                    p.put("name", l.name());
+                    p.put("zone", l.zone());
+                    if (l.lat() != null && l.lng() != null) {
+                        p.put("lat", l.lat());
+                        p.put("lng", l.lng());
+                    }
+                    return p;
+                })
                 .orElse(Map.of("id", locationId));
     }
 

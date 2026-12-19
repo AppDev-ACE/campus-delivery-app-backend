@@ -71,7 +71,7 @@ class CurrentLocationDeliveryTest {
         agents.accept(id, agent.id(), COLLEGE);
         assertThat(requests.detail(id, agent.id())).doesNotContainKey("dropCoordinates");
 
-        agents.pickup(id, agent.id(), null, null);
+        agents.pickup(id, agent.id(), null, null, null);
         assertThat(requests.view(id, agent.id())).doesNotContainKey("dropCoordinates");
         assertThat(requests.detail(id, agent.id())).containsEntry("dropCoordinates", PIN);
         assertThatThrownBy(() -> requests.detail(id, createUser().id()))

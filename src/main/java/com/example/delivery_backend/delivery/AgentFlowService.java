@@ -2,6 +2,9 @@ package com.example.delivery_backend.delivery;
 
 import com.example.delivery_backend.agent.AgentProfile;
 import com.example.delivery_backend.agent.AgentRepository;
+import com.example.delivery_backend.college.CampusService;
+import com.example.delivery_backend.college.Coordinates;
+import com.example.delivery_backend.college.Location;
 import com.example.delivery_backend.common.ApiException;
 import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.CryptoService;
@@ -20,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -37,10 +41,21 @@ public class AgentFlowService {
     private static final Set<String> NO_STRIKE_REASONS = Set.of("PRICE_MISMATCH", "REQUESTER_ASKED");
     private static final Duration PICKUP_EXTENSION = Duration.ofMinutes(5);
     private static final String PICKUP_TIMEOUT = "PICKUP_TIMEOUT";
+    /** How far from the pickup pin counts as there. Pins are building centres and GPS drifts indoors. */
+    static final int PICKUP_RADIUS_M = 150;
+    /** A fix vaguer than this can't confirm the agent is there, only that they are far away. */
+    static final int USABLE_ACCURACY_M = 100;
+    /** A heartbeat position may be up to two minutes old: allow for walking since then. */
+    private static final double WALKING_M_PER_S = 1.5;
+
+    /** Where the phone says the agent is when they confirm pickup; accuracy is the radius reported by the OS. */
+    public record PickupPosition(double lat, double lng, Double accuracyM) {
+    }
 
     private final JdbcClient jdbc;
     private final RequestRepository requests;
     private final AgentRepository agents;
+    private final CampusService campus;
     private final MoneyService money;
     private final Notifier notifier;
     private final CryptoService crypto;
@@ -51,12 +66,14 @@ public class AgentFlowService {
     private final TransactionTemplate tx;
     private final Clock clock;
 
-    public AgentFlowService(JdbcClient jdbc, RequestRepository requests, AgentRepository agents, MoneyService money,
+    public AgentFlowService(JdbcClient jdbc, RequestRepository requests, AgentRepository agents, CampusService campus,
+                            MoneyService money,
                             Notifier notifier, CryptoService crypto, StrikeService strikes, RequestService requestService,
                             PricingService pricing, AppProperties props, TransactionTemplate tx, Clock clock) {
         this.jdbc = jdbc;
         this.requests = requests;
         this.agents = agents;
+        this.campus = campus;
         this.money = money;
         this.notifier = notifier;
         this.crypto = crypto;
@@ -268,16 +285,18 @@ public class AgentFlowService {
     // ------------------------------------------------------------------ pickup (+ bill, top-up) (§1.1)
 
     @Transactional
-    public RequestRow pickup(UUID requestId, UUID agentId, String billPhotoKey, Long actualBillPaise) {
+    public RequestRow pickup(UUID requestId, UUID agentId, String billPhotoKey, Long actualBillPaise,
+                             PickupPosition position) {
         requireActiveAgent(agentId);
         RequestRow r = lockAssigned(requestId, agentId);
         if (!"ACCEPTED".equals(r.status())) {
             throw ApiException.invalidState("Pickup is only possible right after accepting");
         }
+        String where = checkAtPickup(r, agentId, position);
         if (!r.category().hasItemCost()) {
             jdbc.sql("UPDATE delivery_request SET status = 'PICKED_UP', picked_up_at = now(), version = version + 1, "
                     + "updated_at = now() WHERE id = :id").param("id", r.id()).update();
-            requests.event(r.id(), "ACCEPTED", "PICKED_UP", agentId, "AGENT", null);
+            requests.event(r.id(), "ACCEPTED", "PICKED_UP", agentId, "AGENT", where);
             notifier.pickedUp(requests.find(r.id()).orElseThrow());
             return requests.find(r.id()).orElseThrow();
         }
@@ -293,7 +312,7 @@ public class AgentFlowService {
                     UPDATE delivery_request SET status = 'PICKED_UP', picked_up_at = now(), actual_bill_paise = :bill,
                            bill_photo_key = :key, version = version + 1, updated_at = now() WHERE id = :id""")
                     .param("bill", bill).param("key", key).param("id", r.id()).update();
-            requests.event(r.id(), "ACCEPTED", "PICKED_UP", agentId, "AGENT", null);
+            requests.event(r.id(), "ACCEPTED", "PICKED_UP", agentId, "AGENT", where);
             notifier.pickedUp(requests.find(r.id()).orElseThrow());
             return requests.find(r.id()).orElseThrow();
         }
@@ -311,7 +330,8 @@ public class AgentFlowService {
                        topup_paise = :topup, topup_requested_at = now(), version = version + 1, updated_at = now()
                 WHERE id = :id""")
                 .param("bill", bill).param("key", key).param("topup", topup).param("id", r.id()).update();
-        requests.event(r.id(), "ACCEPTED", "AWAITING_TOPUP", agentId, "AGENT", "bill above item hold");
+        requests.event(r.id(), "ACCEPTED", "AWAITING_TOPUP", agentId, "AGENT",
+                "bill above item hold" + (where == null ? "" : "; " + where));
         notifier.topupRequested(requests.find(r.id()).orElseThrow());
         return requests.find(r.id()).orElseThrow();
     }
@@ -323,6 +343,52 @@ public class AgentFlowService {
     }
 
     // ------------------------------------------------------------------ arrived
+
+    /**
+     * Compares the agent's position with the pickup point. Refuses only when the position is accurate enough
+     * to show the agent is clearly elsewhere; when GPS can't tell (no fix, a vague fix, or a point without
+     * coordinates) the pickup goes ahead and the timeline says so, for support to review. A hard block there
+     * would let a dead GPS run down the pickup timer of an agent who is standing at the counter.
+     *
+     * @return the note for the status timeline
+     */
+    private String checkAtPickup(RequestRow r, UUID agentId, PickupPosition sent) {
+        Location point = campus.location(r.pickupLocationId()).orElse(null);
+        if (point == null || point.lat() == null || point.lng() == null) {
+            return "location not checked: pickup point has no coordinates";
+        }
+        double lat;
+        double lng;
+        double accuracy;
+        if (sent != null) {
+            agents.saveLocation(agentId, sent.lat(), sent.lng());
+            lat = sent.lat();
+            lng = sent.lng();
+            accuracy = sent.accuracyM() == null ? USABLE_ACCURACY_M : Math.max(0, sent.accuracyM());
+        } else {
+            var recent = agents.recentLocation(agentId, r.acceptedAt()).orElse(null);
+            if (recent == null) {
+                return "location unverified: no recent position";
+            }
+            lat = (double) recent.get("lat");
+            lng = (double) recent.get("lng");
+            // A heartbeat carries no accuracy and may repeat an old reading, so it can show the agent is far
+            // away but never that they are there.
+            accuracy = Math.max(USABLE_ACCURACY_M, (int) recent.get("ageSeconds") * WALKING_M_PER_S);
+        }
+        long metres = Math.round(new Coordinates(BigDecimal.valueOf(lat), BigDecimal.valueOf(lng)).metersTo(point));
+        // The nearest the agent can be, given how vague the fix is.
+        if (metres - accuracy > PICKUP_RADIUS_M) {
+            throw ApiException.unprocessable("NOT_AT_PICKUP", "You're about " + metres + " m from " + point.name()
+                    + ". Go to the pickup point, then confirm pickup.");
+        }
+        String reading = metres + " m from pickup (±" + Math.round(accuracy) + " m"
+                + (sent == null ? ", last heartbeat)" : ")");
+        if (accuracy > USABLE_ACCURACY_M || metres > PICKUP_RADIUS_M) {
+            return "location unverified: " + reading;
+        }
+        return "at pickup: " + reading;
+    }
 
     @Transactional
     public RequestRow arrived(UUID requestId, UUID agentId) {

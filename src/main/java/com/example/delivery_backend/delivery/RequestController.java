@@ -6,12 +6,15 @@ import com.example.delivery_backend.security.AuthPrincipal;
 import com.example.delivery_backend.storage.StorageService;
 import com.example.delivery_backend.trust.TrustService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -60,7 +63,14 @@ public class RequestController {
     public record AgentCancelBody(@Pattern(regexp = "PRICE_MISMATCH|REQUESTER_ASKED|CANT_REACH|EMERGENCY|OTHER") String reason) {
     }
 
-    public record PickupBody(@Size(max = 200) String billPhotoKey, @Positive Long actualBillPaise) {
+    /** lat/lng/accuracyM: the phone's position when the agent confirms, checked against the pickup point. */
+    public record PickupBody(@Size(max = 200) String billPhotoKey, @Positive Long actualBillPaise,
+                             @DecimalMin("-90") @DecimalMax("90") Double lat,
+                             @DecimalMin("-180") @DecimalMax("180") Double lng,
+                             @PositiveOrZero Double accuracyM) {
+        AgentFlowService.PickupPosition position() {
+            return lat == null || lng == null ? null : new AgentFlowService.PickupPosition(lat, lng, accuracyM);
+        }
     }
 
     public record PickupDelayBody(@NotNull AgentFlowService.PickupDelayReason reason) {
@@ -173,8 +183,8 @@ public class RequestController {
         if (key != null && (!storage.ownedBy(key, principal.userId()) || !storage.exists(key))) {
             throw ApiException.validation("billPhotoKey must be a photo you uploaded via POST /v1/uploads/bill");
         }
-        return requests.view(agentFlow.pickup(id, principal.userId(), key, body == null ? null : body.actualBillPaise()).id(),
-                principal.userId());
+        return requests.view(agentFlow.pickup(id, principal.userId(), key, body == null ? null : body.actualBillPaise(),
+                body == null ? null : body.position()).id(), principal.userId());
     }
 
     @PostMapping("/v1/requests/{id}/arrived")
