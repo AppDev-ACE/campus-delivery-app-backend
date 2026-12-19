@@ -1,11 +1,14 @@
 package com.example.delivery_backend.delivery;
 
 import com.example.delivery_backend.common.ApiException;
+import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.Db;
 import com.example.delivery_backend.common.Ids;
 import com.example.delivery_backend.common.ImageFiles;
 import com.example.delivery_backend.me.UserRow;
 import com.example.delivery_backend.storage.StorageService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -31,12 +34,13 @@ import java.util.regex.Pattern;
  *   <li>Only the requester and the CURRENT agent can see them (a re-assigned agent loses access); the open-request
  *       feed shows just that there are some, because receipts carry names, phone numbers and order ids.</li>
  *   <li>The API serves them until {@link #RETENTION_AFTER_FINAL} after the delivery ends (disputes need them);
- *       a bucket lifecycle rule on requests/ deletes the files later.</li>
+ *       the hourly cleanup job deletes the files app.retention.request-attachments (180 days) after it ends.</li>
  * </ul>
  */
 @Service
 public class RequestAttachmentService {
 
+    private static final Logger log = LoggerFactory.getLogger(RequestAttachmentService.class);
     public static final int MAX_PER_REQUEST = 3;
     static final Duration RETENTION_AFTER_FINAL = Duration.ofDays(30);
     private static final Set<String> EDITABLE = Set.of("PAYMENT_PENDING", "OPEN", "ACCEPTED", "AWAITING_TOPUP");
@@ -64,9 +68,11 @@ public class RequestAttachmentService {
     private final StorageService storage;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final AppProperties props;
 
     public RequestAttachmentService(JdbcClient jdbc, RequestRepository requests, StorageService storage,
-                                    TransactionTemplate tx, Clock clock) {
+                                    TransactionTemplate tx, Clock clock, AppProperties props) {
+        this.props = props;
         this.jdbc = jdbc;
         this.requests = requests;
         this.storage = storage;
@@ -195,5 +201,62 @@ public class RequestAttachmentService {
 
     private ApiException expiredError() {
         return new ApiException(HttpStatus.GONE, "ATTACHMENT_EXPIRED", "This photo is no longer available");
+    }
+
+    /**
+     * Deletes attachment files app.retention.request-attachments after the delivery ended, unless an issue report on
+     * it is still open. The row stays for the admin view; file_deleted_at stops the job from trying again.
+     */
+    public int purgeExpired() {
+        java.sql.Timestamp before = java.sql.Timestamp.from(clock.instant().minus(props.retention().requestAttachments()));
+        record Due(UUID id, String key) {
+        }
+        List<Due> due = jdbc.sql("""
+                SELECT a.id, a.object_key FROM request_attachment a JOIN delivery_request d ON d.id = a.request_id
+                WHERE a.file_deleted_at IS NULL AND (%s) < :before
+                  AND NOT EXISTS (SELECT 1 FROM issue_report i WHERE i.request_id = d.id AND i.status = 'OPEN')
+                LIMIT 200""".formatted(RequestRow.FINAL_AT_SQL))
+                .param("before", before)
+                .query((rs, n) -> new Due(Db.uuid(rs, "id"), rs.getString("object_key"))).list();
+        int done = 0;
+        for (Due d : due) {
+            try {
+                storage.delete(d.key());
+                jdbc.sql("UPDATE request_attachment SET file_deleted_at = now() WHERE id = :id").param("id", d.id()).update();
+                done++;
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not delete attachment {}", d.key(), e);
+            }
+        }
+        return done;
+    }
+
+    /**
+     * Deletes the agent's bill photo (bills/...) on the same schedule as the attachments. bill_photo_key stays for the
+     * admin view; bill_photo_deleted_at stops the job from trying again. Photos uploaded but never used at /pickup
+     * (or dropped when a request reopens) aren't in any row: a bucket lifecycle rule on bills/ removes those.
+     */
+    public int purgeBillPhotos() {
+        java.sql.Timestamp before = java.sql.Timestamp.from(clock.instant().minus(props.retention().requestAttachments()));
+        record Due(UUID id, String key) {
+        }
+        List<Due> due = jdbc.sql("""
+                SELECT d.id, d.bill_photo_key FROM delivery_request d
+                WHERE d.bill_photo_key IS NOT NULL AND d.bill_photo_deleted_at IS NULL AND (%s) < :before
+                  AND NOT EXISTS (SELECT 1 FROM issue_report i WHERE i.request_id = d.id AND i.status = 'OPEN')
+                LIMIT 200""".formatted(RequestRow.FINAL_AT_SQL))
+                .param("before", before)
+                .query((rs, n) -> new Due(Db.uuid(rs, "id"), rs.getString("bill_photo_key"))).list();
+        int done = 0;
+        for (Due d : due) {
+            try {
+                storage.delete(d.key());
+                jdbc.sql("UPDATE delivery_request SET bill_photo_deleted_at = now() WHERE id = :id").param("id", d.id()).update();
+                done++;
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not delete bill photo {}", d.key(), e);
+            }
+        }
+        return done;
     }
 }

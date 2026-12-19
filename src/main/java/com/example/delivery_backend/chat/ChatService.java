@@ -10,6 +10,8 @@ import com.example.delivery_backend.delivery.RequestRow;
 import com.example.delivery_backend.me.UserRow;
 import com.example.delivery_backend.notification.Notifier;
 import com.example.delivery_backend.storage.StorageService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,6 +37,11 @@ import java.util.regex.Pattern;
  */
 @Service
 public class ChatService {
+
+    private static final Logger log = LoggerFactory.getLogger(ChatService.class);
+    /** Files are deleted this long after a photo expires, so a GET that just passed the expiry check still finds it. */
+    static final Duration IMAGE_DELETE_GRACE = Duration.ofHours(1);
+    private static final int PURGE_BATCH = 200;
 
     public static final long MAX_IMAGE_BYTES = ImageFiles.MAX_BYTES;
     static final int MAX_IMAGES_PER_SENDER = 20;
@@ -100,14 +107,37 @@ public class ChatService {
     }
 
     public List<Map<String, Object>> list(UUID requestId, UUID userId, UUID after, int limit) {
+        return list(requestId, userId, after, null, false, limit);
+    }
+
+    /**
+     * One page of messages, always in ascending id (= time, ids are UUIDv7) order.
+     * <ul>
+     *   <li>{@code after}: the next messages after that id (polling).</li>
+     *   <li>{@code before}: the page just before that id ("load older").</li>
+     *   <li>{@code latest}: the newest page, so opening a long chat needs one request instead of paging forward.</li>
+     *   <li>none: the oldest page.</li>
+     * </ul>
+     */
+    public List<Map<String, Object>> list(UUID requestId, UUID userId, UUID after, UUID before, boolean latest, int limit) {
         RequestRow r = participant(requestId, userId);
         jdbc.sql("UPDATE chat_message SET read_at = now() WHERE request_id = :r AND sender_id <> :u AND read_at IS NULL")
                 .param("r", r.id()).param("u", userId).update();
-        return jdbc.sql("""
-                SELECT * FROM chat_message WHERE request_id = :r AND (CAST(:after AS uuid) IS NULL OR id > :after)
-                ORDER BY id LIMIT :limit""")
-                .param("r", r.id()).param("after", after).param("limit", Math.max(1, Math.min(limit, 100)))
+        boolean backwards = after == null && (latest || before != null);
+        List<Map<String, Object>> page = jdbc.sql("""
+                SELECT * FROM chat_message WHERE request_id = :r
+                  AND (CAST(:after AS uuid) IS NULL OR id > :after)
+                  AND (CAST(:before AS uuid) IS NULL OR id < :before)
+                ORDER BY id""" + (backwards ? " DESC" : "") + " LIMIT :limit")
+                .param("r", r.id()).param("after", after).param("before", before)
+                .param("limit", Math.max(1, Math.min(limit, 100)))
                 .query(MESSAGE).list();
+        if (!backwards) {
+            return page;
+        }
+        List<Map<String, Object>> ascending = new java.util.ArrayList<>(page);
+        java.util.Collections.reverse(ascending);
+        return ascending;
     }
 
     @Transactional
@@ -211,5 +241,65 @@ public class ChatService {
         byte[] bytes = storage.get(row.key())
                 .orElseThrow(() -> new ApiException(HttpStatus.GONE, "CHAT_IMAGE_EXPIRED", "This photo has expired"));
         return new Image(bytes, row.type());
+    }
+
+    // ------------------------------------------------------------------ retention (PLANS/09 §3)
+
+    /**
+     * Deletes the files of chat photos that expired (7 days after sending). The row stays, so the app still shows
+     * "photo expired" and the GET still answers 410; image_deleted_at stops the job from trying again.
+     */
+    public int purgeExpiredImages() {
+        record Due(UUID id, String key) {
+        }
+        List<Due> due = jdbc.sql("""
+                SELECT id, image_key FROM chat_message
+                WHERE image_key IS NOT NULL AND image_deleted_at IS NULL AND image_expires_at < :before
+                ORDER BY image_expires_at LIMIT :n""")
+                .param("before", java.sql.Timestamp.from(clock.instant().minus(IMAGE_DELETE_GRACE)))
+                .param("n", PURGE_BATCH)
+                .query((rs, n) -> new Due(Db.uuid(rs, "id"), rs.getString("image_key"))).list();
+        int done = 0;
+        for (Due d : due) {
+            try {
+                storage.delete(d.key());
+                jdbc.sql("UPDATE chat_message SET image_deleted_at = now() WHERE id = :id").param("id", d.id()).update();
+                done++;
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not delete chat photo {}", d.key(), e);
+            }
+        }
+        return done;
+    }
+
+    /**
+     * Deletes chat messages older than app.retention.chat-messages (180 days), only for finished deliveries with no
+     * open issue report (admins read the chat when they review one). A photo's file is deleted before its row.
+     */
+    public int purgeOldMessages() {
+        java.sql.Timestamp before = java.sql.Timestamp.from(clock.instant().minus(props.retention().chatMessages()));
+        record Old(UUID id, String key) {
+        }
+        List<Old> old = jdbc.sql("""
+                SELECT m.id, CASE WHEN m.image_deleted_at IS NULL THEN m.image_key END AS key
+                FROM chat_message m JOIN delivery_request d ON d.id = m.request_id
+                WHERE m.created_at < :before
+                  AND d.status IN ('DELIVERED', 'CANCELLED', 'EXPIRED', 'REFUNDED')
+                  AND NOT EXISTS (SELECT 1 FROM issue_report i WHERE i.request_id = d.id AND i.status = 'OPEN')
+                ORDER BY m.created_at LIMIT :n""")
+                .param("before", before).param("n", PURGE_BATCH)
+                .query((rs, n) -> new Old(Db.uuid(rs, "id"), rs.getString("key"))).list();
+        int done = 0;
+        for (Old m : old) {
+            try {
+                if (m.key() != null) {
+                    storage.delete(m.key());
+                }
+                done += jdbc.sql("DELETE FROM chat_message WHERE id = :id").param("id", m.id()).update();
+            } catch (IOException | RuntimeException e) {
+                log.warn("Could not delete chat message {}", m.id(), e);
+            }
+        }
+        return done;
     }
 }

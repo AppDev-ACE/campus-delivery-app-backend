@@ -15,7 +15,8 @@ public record AppProperties(
         String publicBaseUrl,
         String minSupportedVersion,
         Timers timers,
-        Limits limits
+        Limits limits,
+        Retention retention
 ) {
 
     public record Auth(String mode, String firebaseProjectId, List<String> extraTestDomains, List<String> adminEmails,
@@ -47,6 +48,17 @@ public record AppProperties(
     public record Timers(Duration paymentTimeout, Duration openExpiry, Duration topupTimeout, Duration holdWindow,
                          Duration presenceTimeout, Duration noShowWait, Duration chatOpenAfterFinal,
                          Duration ratingReminder) {
+    }
+
+    /**
+     * How long data is kept before the cleanup job deletes it (PLANS/09 §3). Chat photos have their own, shorter
+     * window ({@code ChatService.IMAGE_TTL}); these cover the chat rows and the requester's attachments.
+     */
+    public record Retention(Duration chatMessages, Duration requestAttachments) {
+        public Retention {
+            chatMessages = chatMessages == null ? Duration.ofDays(180) : chatMessages;
+            requestAttachments = requestAttachments == null ? Duration.ofDays(180) : requestAttachments;
+        }
     }
 
     public record Limits(int maxActiveRequests, int maxReopens, int otpMaxAttempts) {

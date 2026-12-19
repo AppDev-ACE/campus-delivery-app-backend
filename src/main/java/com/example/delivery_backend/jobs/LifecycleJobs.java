@@ -1,7 +1,9 @@
 package com.example.delivery_backend.jobs;
 
 import com.example.delivery_backend.agent.AgentService;
+import com.example.delivery_backend.chat.ChatService;
 import com.example.delivery_backend.common.AppProperties;
+import com.example.delivery_backend.delivery.RequestAttachmentService;
 import com.example.delivery_backend.delivery.AgentFlowService;
 import com.example.delivery_backend.delivery.RequestRepository;
 import com.example.delivery_backend.delivery.RequestRow;
@@ -48,11 +50,15 @@ public class LifecycleJobs {
     private final QuoteService quotes;
     private final AppProperties props;
     private final TransactionTemplate tx;
+    private final ChatService chat;
+    private final RequestAttachmentService attachments;
 
     public LifecycleJobs(JdbcClient jdbc, RequestRepository requests, RequestService requestService, MoneyService money,
                          Notifier notifier, OutboxDispatcher outbox, WebhookService webhooks, PaymentService payments,
                          AgentService agents, QuoteService quotes, AppProperties props, TransactionTemplate tx,
-                         AgentFlowService agentFlow) {
+                         AgentFlowService agentFlow, ChatService chat, RequestAttachmentService attachments) {
+        this.chat = chat;
+        this.attachments = attachments;
         this.jdbc = jdbc;
         this.requests = requests;
         this.requestService = requestService;
@@ -104,6 +110,11 @@ public class LifecycleJobs {
                 + jdbc.sql("DELETE FROM device_token WHERE last_seen_at < now() - interval '60 days'").update()
                 + jdbc.sql("DELETE FROM outbox_event WHERE processed_at < now() - interval '30 days'").update()
                 + jdbc.sql("DELETE FROM user_notification WHERE created_at < now() - interval '90 days'").update());
+        // Retention (PLANS/09 §3): photo files first, then old chat rows.
+        guarded("chat-image-expiry", chat::purgeExpiredImages);
+        guarded("chat-retention", chat::purgeOldMessages);
+        guarded("attachment-retention", attachments::purgeExpired);
+        guarded("bill-photo-retention", attachments::purgeBillPhotos);
     }
 
     // ------------------------------------------------------------------ timers

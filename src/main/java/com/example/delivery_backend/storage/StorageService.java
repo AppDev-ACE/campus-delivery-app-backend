@@ -212,6 +212,28 @@ public class StorageService {
         return Files.exists(file) ? Optional.of(Files.readAllBytes(file)) : Optional.empty();
     }
 
+    /** Deletes a stored file; a file that is already gone counts as deleted (retention jobs retry safely). */
+    public void delete(String key) throws IOException {
+        if (key == null || key.contains("..")) {
+            return;
+        }
+        if (s3()) {
+            try {
+                s3.deleteObject(r -> r.bucket(bucket).key(key));
+            } catch (NoSuchKeyException e) {
+                // already gone
+            } catch (S3Exception e) {
+                if (e.statusCode() != 404) {
+                    throw e;
+                }
+            }
+            return;
+        }
+        if (local()) {
+            Files.deleteIfExists(localPath(key));
+        }
+    }
+
     private Path localPath(String key) {
         Path target = dir.resolve(key).normalize();
         if (!target.startsWith(dir.normalize())) {

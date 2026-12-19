@@ -37,8 +37,10 @@ public class ChatController {
 
     @GetMapping("/v1/chats/{requestId}/messages")
     public Map<String, Object> list(AuthPrincipal principal, @PathVariable UUID requestId,
-                                    @RequestParam(required = false) UUID after, @RequestParam(defaultValue = "50") int limit) {
-        return Map.of("items", chat.list(requestId, principal.userId(), after, limit),
+                                    @RequestParam(required = false) UUID after, @RequestParam(required = false) UUID before,
+                                    @RequestParam(defaultValue = "false") boolean latest,
+                                    @RequestParam(defaultValue = "50") int limit) {
+        return Map.of("items", chat.list(requestId, principal.userId(), after, before, latest, limit),
                 "imageUploadEnabled", chat.imageUploadEnabled());
     }
 

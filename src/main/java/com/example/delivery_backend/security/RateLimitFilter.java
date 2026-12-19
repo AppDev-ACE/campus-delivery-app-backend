@@ -34,8 +34,14 @@ public class RateLimitFilter extends OncePerRequestFilter {
             new Rule("PUT", Pattern.compile("^/v1/chats/[^/]+/images/[^/]+$"), "chat-image", 10, Duration.ofMinutes(1)),
             new Rule("PUT", Pattern.compile("^/v1/requests/[^/]+/attachments/[^/]+$"), "request-photo", 10, Duration.ofMinutes(1)));
 
+    /**
+     * Reads and writes have separate budgets. The app polls a few screens at once while a delivery is moving
+     * (order, chat, home); reads are cheap indexed queries, so they get room for that, while writes stay tight.
+     */
+    private static final Rule READS = new Rule("GET", null, "reads", 300, Duration.ofMinutes(1));
     private static final Rule DEFAULT = new Rule("*", null, "default", 60, Duration.ofMinutes(1));
-    private static final Rule ANON = new Rule("*", null, "anon", 30, Duration.ofMinutes(1));
+    /** Per client IP; behind Caddy the IP comes from X-Forwarded-For (server.forward-headers-strategy=native). */
+    private static final Rule ANON = new Rule("*", null, "anon", 60, Duration.ofMinutes(1));
 
     private static final class Window {
         long start;
@@ -59,27 +65,37 @@ public class RateLimitFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
 
         if (principal == null) {
-            if (!allow(who, ANON)) {
-                Problems.write(response, 429, "RATE_LIMITED", "Too many requests, slow down");
+            if (refused(who, ANON, response)) {
                 return;
             }
         } else {
             for (Rule rule : RULES) {
-                if (rule.method().equals(request.getMethod()) && rule.path().matcher(path).matches() && !allow(who, rule)) {
-                    response.setHeader("Retry-After", String.valueOf(rule.window().toSeconds()));
-                    Problems.write(response, 429, "RATE_LIMITED", "Too many requests, slow down");
+                if (rule.method().equals(request.getMethod()) && rule.path().matcher(path).matches()
+                        && refused(who, rule, response)) {
                     return;
                 }
             }
-            if (!allow(who, DEFAULT)) {
-                Problems.write(response, 429, "RATE_LIMITED", "Too many requests, slow down");
+            Rule general = "GET".equals(request.getMethod()) ? READS : DEFAULT;
+            if (refused(who, general, response)) {
                 return;
             }
         }
         chain.doFilter(request, response);
     }
 
-    private boolean allow(String who, Rule rule) {
+    /** Writes the 429 (with Retry-After: seconds until this window resets) when the rule's budget is spent. */
+    private boolean refused(String who, Rule rule, HttpServletResponse response) throws IOException {
+        long waitMs = allow(who, rule);
+        if (waitMs == 0) {
+            return false;
+        }
+        response.setHeader("Retry-After", String.valueOf(Math.max(1, (waitMs + 999) / 1000)));
+        Problems.write(response, 429, "RATE_LIMITED", "Too many requests, slow down");
+        return true;
+    }
+
+    /** 0 when allowed, otherwise how many ms until the window resets. */
+    private long allow(String who, Rule rule) {
         long now = System.currentTimeMillis();
         long windowMs = rule.window().toMillis();
         if (windows.size() > 100_000) {
@@ -92,10 +108,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 w.count = 0;
             }
             if (w.count >= rule.limit()) {
-                return false;
+                return Math.max(1, windowMs - (now - w.start));
             }
             w.count++;
-            return true;
+            return 0;
         }
     }
 }

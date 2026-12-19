@@ -83,6 +83,27 @@ class ChatImageTest {
         assertThat(chat.sendImage(delivery, requester, "requester-photo", JPEG)).containsKey("image");
     }
 
+    @Test
+    void pagesFromTheNewestMessagesBackwards() throws InterruptedException {
+        UserRow requester = createUser("Asha");
+        UserRow agent = createUser("Ravi");
+        UUID delivery = createDelivery(requester, agent);
+        for (int i = 0; i < 5; i++) {
+            chat.send(delivery, requester, "m" + i, "Message " + i);
+            Thread.sleep(2); // ids order by millisecond; within one they are random
+        }
+        java.util.function.Function<java.util.List<Map<String, Object>>, java.util.List<Object>> bodies =
+                page -> page.stream().map(m -> m.get("body")).toList();
+
+        var newest = chat.list(delivery, agent.id(), null, null, true, 2);
+        assertThat(bodies.apply(newest)).containsExactly("Message 3", "Message 4");
+        var older = chat.list(delivery, agent.id(), null, (UUID) newest.get(0).get("id"), false, 2);
+        assertThat(bodies.apply(older)).containsExactly("Message 1", "Message 2");
+        var after = chat.list(delivery, agent.id(), (UUID) older.get(1).get("id"), null, false, 10);
+        assertThat(bodies.apply(after)).containsExactly("Message 3", "Message 4");
+        assertThat(bodies.apply(chat.list(delivery, agent.id(), null, 2))).containsExactly("Message 0", "Message 1");
+    }
+
     private UUID createDelivery(UserRow requester, UserRow agent) {
         UUID delivery = UUID.randomUUID();
         jdbc.sql("""

@@ -69,6 +69,13 @@ public record RequestRow(
 
     public static final Set<String> ACTIVE = Set.of("PAYMENT_PENDING", "OPEN", "ACCEPTED", "AWAITING_TOPUP", "PICKED_UP", "DISPUTED");
     public static final Set<String> FINAL = Set.of("DELIVERED", "CANCELLED", "EXPIRED", "REFUNDED");
+
+    /** {@link #finalAt()} as SQL over delivery_request (alias d): NULL while the request is not final. */
+    public static final String FINAL_AT_SQL = """
+            CASE d.status WHEN 'DELIVERED' THEN d.delivered_at
+                          WHEN 'CANCELLED' THEN COALESCE(d.cancelled_at, d.updated_at)
+                          WHEN 'EXPIRED' THEN COALESCE(d.cancelled_at, d.updated_at)
+                          WHEN 'REFUNDED' THEN d.updated_at END""";
     public static final Set<String> AGENT_ACTIVE = Set.of("ACCEPTED", "AWAITING_TOPUP", "PICKED_UP");
 
     public static final RowMapper<RequestRow> MAPPER = (rs, n) -> new RequestRow(

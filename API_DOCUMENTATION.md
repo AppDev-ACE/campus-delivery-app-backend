@@ -77,7 +77,7 @@ For any `/v1` path **outside** `/v1/me*`, the user must have a row created via `
 
 Banned/deleted → `403 USER_BANNED`; suspended → `403 USER_SUSPENDED`.
 
-### 1.5 Rate limits (per user, 429 `RATE_LIMITED`, `Retry-After` header on endpoint limits)
+### 1.5 Rate limits (per user, 429 `RATE_LIMITED` with a `Retry-After` header in seconds)
 
 | Endpoint | Limit |
 |---|---|
@@ -88,7 +88,12 @@ Banned/deleted → `403 USER_BANNED`; suspended → `403 USER_SUSPENDED`.
 | `GET /v1/requests/{id}/otp` | 10 / min |
 | `POST /v1/payments/verify` | 20 / min |
 | `POST /v1/chats/{id}/messages` | 20 / min |
-| everything else | 60 / min |
+| `PUT /v1/chats/{id}/images/{id}`, `PUT /v1/requests/{id}/attachments/{id}` | 10 / min |
+| every other `GET` (reads, polling) | 300 / min |
+| every other write | 60 / min |
+| signed-out calls | 60 / min per client IP |
+
+Clients should poll only the screen in view and pause for `Retry-After` after a 429 (see PLANS/17).
 
 ### 1.6 Enums
 
@@ -823,8 +828,9 @@ pickup), `404 NOT_FOUND` (not your request), `503 STORAGE_NOT_CONFIGURED`.
 For the requester and the current agent (a re-assigned agent loses access). Response `200`: the image bytes,
 `Cache-Control: no-store, private`. Errors: `404 NOT_FOUND`, `410 ATTACHMENT_EXPIRED` (30 days after the delivery ends).
 
-**Bucket clean-up:** add a B2 lifecycle rule for the prefix `requests/` that deletes files well after the 30-day
-window, e.g. hide after 60 days, delete 1 day after hiding (this also removes photos of orders that were never paid).
+**Clean-up:** the server's hourly cleanup job deletes the files 180 days after the delivery ends
+(`RETENTION_REQUEST_ATTACHMENTS`, default `180d`), unless an issue report on it is still open. The rows stay for the
+admin view. The agent's bill photo (`bills/`) is deleted on the same schedule.
 Admins see each request's attachment rows (`attachments`) in `GET /v1/admin/requests/{id}`.
 
 ---
@@ -837,6 +843,8 @@ Chat between requester and assigned agent. Opens once an agent accepts; closes t
 | Param | Default | Notes |
 |---|---|---|
 | `after` | – | message `id`; return only messages after it (use for polling/catch-up) |
+| `before` | – | message `id`; return the page just before it (use for "load older") |
+| `latest` | `false` | `true` returns the newest page (use when opening the chat). Without `after`/`before`/`latest` you get the oldest page |
 | `limit` | 50 | 1–100 |
 
 Response `200`:
@@ -885,9 +893,17 @@ With the normal `Authorization` header. Only the requester and the current agent
 Response `200`: the image bytes (`image/jpeg` or `image/png`, `Cache-Control: no-store, private`).
 Errors: `404 NOT_FOUND`, `410 CHAT_IMAGE_EXPIRED` (7 days after sending, or the file was deleted from the bucket).
 
-**Bucket clean-up:** the API stops serving a photo after 7 days. To also delete the files, add a lifecycle rule
-on the bucket for the prefix `chats/` (B2: Lifecycle Settings → custom rule, file name prefix `chats/`, hide after 8 days,
-delete 1 day after hiding).
+**Retention:** the API stops serving a photo after 7 days, and the server's hourly cleanup job deletes the file from
+the bucket about an hour later. The message stays (the app shows the photo as expired, and the GET answers 410).
+Chat messages themselves are deleted 180 days after they were sent (`RETENTION_CHAT_MESSAGES`, default `180d`), once
+the delivery is finished and no issue report on it is open.
+
+**B2 bucket settings for retention:**
+- B2 keeps old versions: a delete through the S3 API only *hides* the file. Set the bucket's lifecycle to
+  **"Keep only the last version"** (hidden files are removed a day later) so the server's deletes free the space.
+- The application key needs the `deleteFiles` capability, or every delete fails (the job logs a warning and retries).
+- Bill photos uploaded but never used at `/pickup`, or dropped when a request reopens, aren't tracked in the
+  database: add a custom lifecycle rule for the prefix `bills/` (e.g. hide after 200 days, delete 1 day after hiding).
 
 ---
 
