@@ -254,7 +254,7 @@ public class AgentService {
         int offset = decodeCursor(cursor);
         int size = Math.max(1, Math.min(limit, 50));
         Instant now = clock.instant();
-        List<Map<String, Object>> items = sorted.stream().skip(offset).limit(size).map(r -> views.feedCard(r, now)).toList();
+        List<Map<String, Object>> items = views.feedCards(sorted.stream().skip(offset).limit(size).toList(), now);
         Map<String, Object> page = new LinkedHashMap<>();
         page.put("items", items);
         page.put("nextCursor", offset + size < sorted.size() ? encodeCursor(offset + size) : null);

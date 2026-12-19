@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -40,6 +42,13 @@ public class CampusService {
         return jdbc.sql("SELECT * FROM campus_location WHERE college_id = :c" + (activeOnly ? " AND active" : "")
                         + " ORDER BY zone, sort_order, name")
                 .param("c", collegeId).query(Location.MAPPER).list();
+    }
+
+    public Map<UUID, Location> locationsById(Set<UUID> ids) {
+        if (ids.isEmpty()) return Map.of();
+        return jdbc.sql("SELECT * FROM campus_location WHERE id IN (:ids)")
+                .param("ids", ids).query(Location.MAPPER).list().stream()
+                .collect(Collectors.toMap(Location::id, location -> location));
     }
 
     public Optional<Location> location(UUID id) {

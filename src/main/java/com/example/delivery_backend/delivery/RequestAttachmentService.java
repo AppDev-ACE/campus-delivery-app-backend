@@ -84,6 +84,13 @@ public class RequestAttachmentService {
                 .param("r", requestId).query(MAPPER).list();
     }
 
+    /** Feed pages disclose only whether an attachment exists. */
+    Set<UUID> withAttachments(List<UUID> requestIds) {
+        if (requestIds.isEmpty()) return Set.of();
+        return Set.copyOf(jdbc.sql("SELECT DISTINCT request_id FROM request_attachment WHERE request_id IN (:ids)")
+                .param("ids", requestIds).query(UUID.class).list());
+    }
+
     public int count(UUID requestId) {
         return jdbc.sql("SELECT count(*) FROM request_attachment WHERE request_id = :r")
                 .param("r", requestId).query(Integer.class).single();

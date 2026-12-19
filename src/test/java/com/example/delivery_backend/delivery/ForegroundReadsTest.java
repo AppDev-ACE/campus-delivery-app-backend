@@ -1,6 +1,9 @@
 package com.example.delivery_backend.delivery;
 
+import com.example.delivery_backend.admin.AdminService;
 import com.example.delivery_backend.common.Json;
+import net.javacrumbs.shedlock.core.LockConfiguration;
+import net.javacrumbs.shedlock.core.LockProvider;
 import com.example.delivery_backend.me.UserRepository;
 import com.example.delivery_backend.notification.OutboxDispatcher;
 import com.example.delivery_backend.notification.PushSender;
@@ -11,7 +14,9 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import javax.sql.DataSource;
 import java.io.BufferedReader;
+import java.time.Instant;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -37,6 +42,10 @@ class ForegroundReadsTest {
     private static final byte[] JPEG = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, 1, 2, 3};
 
     @Autowired private JdbcClient jdbc;
+    @Autowired private DataSource dataSource;
+    @Autowired private LockProvider lockProvider;
+    @Autowired private RequestRepository requests;
+    @Autowired private AdminService admin;
     @Autowired private OutboxDispatcher dispatcher;
     @Autowired private RequestAttachmentService attachments;
     @Autowired private UserRepository users;
@@ -121,9 +130,12 @@ class ForegroundReadsTest {
         UUID outsider = student();
         UUID id = delivery(requester, agent);
         assertThat(get(null, "/v1/events", null).statusCode()).isEqualTo(401);
-        try (var mine = stream(requester); var other = stream(outsider); var assigned = stream(agent)) {
-            // Mark any existing work done first, so these are the only events exercised.
-            jdbc.sql("UPDATE outbox_event SET processed_at = now() WHERE processed_at IS NULL").update();
+        try (var worker = dataSource.getConnection(); var sql = worker.createStatement();
+             var mine = stream(requester); var other = stream(outsider); var assigned = stream(agent)) {
+            // Hold older events on another connection. The dispatcher must skip them,
+            // without marking unrelated work complete or waiting on the other worker.
+            worker.setAutoCommit(false);
+            sql.executeQuery("SELECT id FROM outbox_event WHERE processed_at IS NULL FOR UPDATE").close();
             String secret = "private-message-body";
             var message = http.send(request(requester, "/v1/chats/" + id + "/messages")
                     .header("Content-Type", "application/json").header("Idempotency-Key", UUID.randomUUID().toString())
@@ -145,7 +157,77 @@ class ForegroundReadsTest {
             // The outsider's first event is a generic college feed refresh, with no request identifier.
             assertThat(next(other)).contains("event:feed.changed").doesNotContain(id.toString(), secret);
             assertThat(get(agent, "/v1/requests/" + id, null).statusCode()).isEqualTo(404);
+            worker.rollback();
         }
+    }
+
+    @Test
+    void aNewSessionTakesOverTheAccountStream() throws Exception {
+        UUID user = student();
+        try (var previous = stream(user); var current = stream(user)) {
+            assertThat(next(previous)).contains("event:stream.replaced");
+            jdbc.sql("SELECT pg_notify('uniearn_events', json_build_object('kind','notification.new','userId',:u)::text)")
+                    .param("u", user).query().listOfRows();
+            assertThat(next(current)).contains("event:notification.new");
+        }
+    }
+
+    @Test
+    void lockedOrdersAreSkippedAndTheSameJobCannotBeClaimedTwice() throws Exception {
+        UUID id = delivery(student(), student());
+        try (var connection = dataSource.getConnection();
+             var lock = connection.prepareStatement("SELECT id FROM delivery_request WHERE id = ? FOR UPDATE")) {
+            connection.setAutoCommit(false);
+            lock.setObject(1, id);
+            lock.executeQuery().close();
+            assertThat(requests.claim(id)).isEmpty();
+            connection.rollback();
+            assertThat(requests.claim(id)).isPresent();
+        }
+        var config = new LockConfiguration(Instant.now(), "test-" + id, Duration.ofMinutes(1), Duration.ZERO);
+        var acquired = lockProvider.lock(config).orElseThrow();
+        try {
+            assertThat(lockProvider.lock(config)).isEmpty();
+        } finally {
+            acquired.unlock();
+        }
+    }
+
+    @Test
+    void campusEditsInvalidateCachedResponsesOnCommit() throws Exception {
+        UUID user = student();
+        String path = "/v1/campus/locations";
+        String old = tag(get(user, path, null));
+        String name = "Test point " + user;
+        var point = admin.createLocation(COLLEGE, user, new AdminService.LocationInput(
+                name, "Main", "OTHER", null, null, true, true, true, 0));
+        var created = get(user, path, old);
+        assertThat(created.statusCode()).isEqualTo(200);
+        assertThat(created.body()).contains(name);
+        admin.updateLocation(COLLEGE, user, point.id(), new AdminService.LocationInput(
+                null, null, null, null, null, null, null, false, null));
+        var hidden = get(user, path, tag(created));
+        assertThat(hidden.statusCode()).isEqualTo(200);
+        assertThat(hidden.body()).doesNotContain(name);
+    }
+
+    @Test
+    void homeFeedShowsPhotoPresenceAndCampusPointsButKeepsTheReceiptPrivate() throws Exception {
+        UUID requester = student();
+        UUID agent = student();
+        UUID id = delivery(requester, agent);
+        jdbc.sql("INSERT INTO agent_profile (user_id) VALUES (:id)").param("id", agent).update();
+        var attachment = attachments.add(id, users.byId(requester).orElseThrow(), "private-receipt", JPEG);
+        jdbc.sql("UPDATE delivery_request SET agent_id = NULL, status = 'OPEN', open_since = now() WHERE id = :id")
+                .param("id", id).update();
+        var items = Json.tree(get(agent, "/v1/home", null).body()).path("feed").path("items");
+        assertThat(items.isArray()).isTrue();
+        var card = java.util.stream.StreamSupport.stream(items.spliterator(), false)
+                .filter(row -> row.path("id").asText().equals(id.toString())).findFirst().orElseThrow();
+        assertThat(card.path("pickup").path("name").asText()).isNotBlank();
+        assertThat(card.path("drop").path("name").asText()).isNotBlank();
+        assertThat(card.path("hasAttachments").asBoolean()).isTrue();
+        assertThat(card.toString()).doesNotContain(attachment.get("id").toString(), "attachments", "dropCoordinates");
     }
 
     private BufferedReader stream(UUID user) throws Exception {

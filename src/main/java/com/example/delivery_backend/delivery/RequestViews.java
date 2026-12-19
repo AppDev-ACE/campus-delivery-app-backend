@@ -13,7 +13,9 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -106,21 +108,38 @@ public class RequestViews {
 
     /** Feed card for any online agent: category, points, distance, earn, title, age. Nothing else. */
     public Map<String, Object> feedCard(RequestRow r, Instant now) {
+        return feedCards(List.of(r), now).getFirst();
+    }
+
+    /** Resolve points and attachment presence once per page, independent of its length. */
+    public List<Map<String, Object>> feedCards(List<RequestRow> rows, Instant now) {
+        if (rows.isEmpty()) return List.of();
+        Set<UUID> ids = new HashSet<>();
+        for (RequestRow r : rows) {
+            ids.add(r.pickupLocationId());
+            ids.add(r.dropLocationId());
+        }
+        var points = campus.locationsById(ids);
+        var photos = attachments.withAttachments(rows.stream().map(RequestRow::id).toList());
+        return rows.stream().map(r -> feedCard(r, now, points, photos.contains(r.id()))).toList();
+    }
+
+    private Map<String, Object> feedCard(RequestRow r, Instant now, Map<UUID, Location> points, boolean hasPhotos) {
         Map<String, Object> v = new LinkedHashMap<>();
         v.put("id", r.id());
         v.put("shortId", Ids.shortId(r.id()));
         v.put("category", r.category().name());
         v.put("title", r.title());
         v.put("sizeClass", r.sizeClass());
-        v.put("pickup", point(r.pickupLocationId()));
-        v.put("drop", point(r.dropLocationId()));
+        v.put("pickup", point(r.pickupLocationId(), points.get(r.pickupLocationId())));
+        v.put("drop", point(r.dropLocationId(), points.get(r.dropLocationId())));
         if (r.dropPinEncrypted() != null) {
             v.put("dropUsesCurrentLocation", true);
         }
         v.put("distanceM", r.distanceM());
         v.put("earnPaise", r.agentSharePaise());
         // Only that photos exist: receipts carry personal details, so the photos open after accepting.
-        v.put("hasAttachments", attachments.count(r.id()) > 0);
+        v.put("hasAttachments", hasPhotos);
         v.put("ageSeconds", r.openSince() == null ? 0 : Duration.between(r.openSince(), now).toSeconds());
         return v;
     }
@@ -191,20 +210,20 @@ public class RequestViews {
     }
 
     private Map<String, Object> point(UUID locationId) {
-        return campus.location(locationId)
-                .map(l -> {
-                    // Coordinates let the agent's app show how far they are from the point.
-                    Map<String, Object> p = new LinkedHashMap<>();
-                    p.put("id", l.id());
-                    p.put("name", l.name());
-                    p.put("zone", l.zone());
-                    if (l.lat() != null && l.lng() != null) {
-                        p.put("lat", l.lat());
-                        p.put("lng", l.lng());
-                    }
-                    return p;
-                })
-                .orElse(Map.of("id", locationId));
+        return point(locationId, campus.location(locationId).orElse(null));
+    }
+
+    private static Map<String, Object> point(UUID id, Location location) {
+        if (location == null) return Map.of("id", id);
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("id", location.id());
+        p.put("name", location.name());
+        p.put("zone", location.zone());
+        if (location.lat() != null && location.lng() != null) {
+            p.put("lat", location.lat());
+            p.put("lng", location.lng());
+        }
+        return p;
     }
 
     public String locationName(UUID id) {
