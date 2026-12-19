@@ -31,8 +31,10 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * Sends pushes to a user's phones through FCM HTTP v1, for Android and (through APNs) iOS. Topic broadcasts and
- * Live Activities are still only logged: no app version subscribes to them yet. Never logs device tokens.
+ * Sends pushes to a user's phones through FCM HTTP v1, for Android and (through APNs) iOS, including the order card:
+ * ActivityKit pushes through FCM's {@code apns.live_activity_token} on iOS, and data-only high-priority messages that
+ * the Android app turns into its Live Update. Topic broadcasts are still only logged: no app version subscribes to
+ * them yet. Never logs tokens.
  */
 public class FcmPushSender extends LoggingPushSender {
 
@@ -44,6 +46,7 @@ public class FcmPushSender extends LoggingPushSender {
     private final RestClient http;
     private final Clock clock;
     private final Consumer<String> forgetToken;
+    private final Consumer<String> forgetActivityToken;
     private final String sendUrl;
     private final String clientEmail;
     private final String tokenUri;
@@ -57,10 +60,18 @@ public class FcmPushSender extends LoggingPushSender {
      * @param forgetToken        removes a device token that FCM says no longer exists
      */
     public FcmPushSender(String serviceAccountJson, RestClient http, Clock clock, Consumer<String> forgetToken) {
+        this(serviceAccountJson, http, clock, forgetToken, token -> {
+        });
+    }
+
+    /** @param forgetActivityToken removes an ActivityKit token whose card or phone no longer exists */
+    public FcmPushSender(String serviceAccountJson, RestClient http, Clock clock, Consumer<String> forgetToken,
+                         Consumer<String> forgetActivityToken) {
         JsonNode account = Json.tree(serviceAccountJson);
         this.http = http;
         this.clock = clock;
         this.forgetToken = forgetToken;
+        this.forgetActivityToken = forgetActivityToken;
         this.sendUrl = "https://fcm.googleapis.com/v1/projects/" + field(account, "project_id") + "/messages:send";
         this.clientEmail = field(account, "client_email");
         this.tokenUri = field(account, "token_uri");
@@ -112,6 +123,82 @@ public class FcmPushSender extends LoggingPushSender {
                 "data", strings,
                 "android", android,
                 "apns", Map.of("headers", apnsHeaders, "payload", Map.of("aps", Map.of("sound", "default")))));
+    }
+
+    /**
+     * ActivityKit through FCM (firebase.google.com/docs/cloud-messaging/customize-messages/live-activity): the
+     * message carries the phone's FCM token and, under apns, the ActivityKit token. A start creates the card from the
+     * push-to-start token and asks iOS for the new card's own update token (input-push-token).
+     */
+    @Override
+    public void sendIosLiveActivity(LiveActivity activity, List<ActivityToken> tokens, ActivityEvent event) {
+        int retry = 0;
+        for (ActivityToken token : tokens) {
+            if (token.deviceToken() == null || token.deviceToken().isBlank()) {
+                continue; // FCM can't route an ActivityKit token without its phone
+            }
+            switch (send(iosLiveActivity(activity, token, event))) {
+                case DEAD_TOKEN -> forgetActivityToken.accept(token.token());
+                case RETRY -> retry++;
+                default -> {
+                }
+            }
+        }
+        if (retry > 0) {
+            throw new IllegalStateException("FCM could not take " + retry + " Live Activity push(es)");
+        }
+    }
+
+    static Map<String, Object> iosLiveActivity(LiveActivity a, ActivityToken token, ActivityEvent event) {
+        Map<String, Object> aps = new LinkedHashMap<>();
+        aps.put("timestamp", a.ts());
+        aps.put("event", event.wire);
+        aps.put("content-state", a.contentState());
+        aps.put("stale-date", a.ts() + LiveActivity.STALE_AFTER_S);
+        if (event == ActivityEvent.START) {
+            aps.put("attributes-type", "DeliveryAttributes");
+            aps.put("attributes", a.attributes());
+            aps.put("input-push-token", 1);
+        }
+        if (event == ActivityEvent.END) {
+            // A delivered card lingers so the requester sees it arrived; a cancelled one goes at once.
+            aps.put("dismissal-date", a.stage() >= 4 ? a.ts() + LiveActivity.DELIVERED_DISMISS_AFTER_S : a.ts());
+        }
+        if (a.alertTitle() != null) {
+            // A start must carry an alert. On an update it lights the screen and expands the island, silently:
+            // the order push beside it already makes the sound.
+            aps.put("alert", Map.of("title", a.alertTitle(), "body", a.alertBody() == null ? "" : a.alertBody()));
+        }
+        Map<String, Object> apns = new LinkedHashMap<>();
+        apns.put("live_activity_token", token.token());
+        apns.put("headers", Map.of("apns-priority", "10"));
+        apns.put("payload", Map.of("aps", aps));
+        return Map.of("message", Map.of("token", token.deviceToken(), "apns", apns));
+    }
+
+    /** Data-only so the app's own service draws the card, even when the app is not running (PLANS/07 §5.3). */
+    @Override
+    public void sendAndroidLiveActivity(LiveActivity activity, List<Device> devices) {
+        int retry = 0;
+        for (Device device : devices) {
+            switch (send(androidLiveActivity(activity, device.token()))) {
+                case DEAD_TOKEN -> forgetToken.accept(device.token());
+                case RETRY -> retry++;
+                default -> {
+                }
+            }
+        }
+        if (retry > 0) {
+            throw new IllegalStateException("FCM could not take " + retry + " Live Update push(es)");
+        }
+    }
+
+    static Map<String, Object> androidLiveActivity(LiveActivity a, String token) {
+        Map<String, Object> android = new LinkedHashMap<>();
+        android.put("priority", "HIGH");
+        android.put("collapse_key", "la_" + a.requestId());
+        android.put("ttl", "900s"); // an hour-old stage is worse than none; the app catches up when opened
+        return Map.of("message", Map.of("token", token, "data", a.androidData(), "android", android));
     }
 
     private Outcome send(Map<String, Object> message) {

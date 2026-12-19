@@ -181,24 +181,41 @@ public class MeService {
 
     public void unregisterDevice(UUID userId, String fcmToken) {
         jdbc.sql("DELETE FROM device_token WHERE user_id = :u AND fcm_token = :t").param("u", userId).param("t", fcmToken).update();
+        // Sign-out on this phone: its order cards must not follow the account any more.
+        jdbc.sql("DELETE FROM live_activity_token WHERE user_id = :u AND device_fcm_token = :t").param("u", userId)
+                .param("t", fcmToken).update();
     }
 
-    public void registerLiveActivity(UUID userId, UUID requestId, String platform, String kind, String token) {
-        if (requestId != null) {
+    /**
+     * Files an ActivityKit token (PLANS/07 §4.3). START tokens belong to the phone, UPDATE tokens to one activity of
+     * one request. deviceToken is the phone's FCM token, which FCM needs next to the activity token.
+     */
+    public void registerLiveActivity(UUID userId, UUID requestId, String platform, String kind, String token,
+                                     String deviceToken) {
+        if ("UPDATE".equals(kind)) {
+            if (requestId == null) {
+                throw ApiException.validation("requestId is required for UPDATE tokens");
+            }
             int visible = jdbc.sql("SELECT count(*) FROM delivery_request WHERE id = :r AND (requester_id = :u OR agent_id = :u)")
                     .param("r", requestId).param("u", userId).query(Integer.class).single();
             if (visible == 0) {
                 throw ApiException.notFound();
             }
-        } else if (!"START".equals(kind)) {
-            throw ApiException.validation("requestId is required for UPDATE tokens");
+        } else {
+            // A push-to-start token is not tied to an order; one per phone, replaced when iOS rotates it.
+            requestId = null;
+            if (deviceToken != null) {
+                jdbc.sql("DELETE FROM live_activity_token WHERE user_id = :u AND kind = 'START' AND device_fcm_token = :d AND token <> :t")
+                        .param("u", userId).param("d", deviceToken).param("t", token).update();
+            }
         }
         jdbc.sql("""
-                INSERT INTO live_activity_token (id, request_id, user_id, platform, kind, token)
-                VALUES (:id, :r, :u, :p, :k, :t)
-                ON CONFLICT (token) DO UPDATE SET request_id = :r, user_id = :u, platform = :p, kind = :k""")
+                INSERT INTO live_activity_token (id, request_id, user_id, platform, kind, token, device_fcm_token)
+                VALUES (:id, :r, :u, :p, :k, :t, :d)
+                ON CONFLICT (token) DO UPDATE SET request_id = :r, user_id = :u, platform = :p, kind = :k,
+                       device_fcm_token = coalesce(:d, live_activity_token.device_fcm_token)""")
                 .param("id", Ids.newId()).param("r", requestId).param("u", userId).param("p", platform).param("k", kind)
-                .param("t", token).update();
+                .param("t", token).param("d", deviceToken).update();
     }
 
     public void unregisterLiveActivity(UUID userId, String token) {

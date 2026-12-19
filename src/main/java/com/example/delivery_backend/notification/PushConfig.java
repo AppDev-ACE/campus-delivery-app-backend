@@ -37,6 +37,7 @@ public class PushConfig {
         factory.setConnectTimeout(Duration.ofSeconds(5));
         factory.setReadTimeout(Duration.ofSeconds(5));
         return new FcmPushSender(json, RestClient.builder().requestFactory(factory).build(), clock,
-                token -> jdbc.sql("DELETE FROM device_token WHERE fcm_token = :t").param("t", token).update());
+                token -> jdbc.sql("DELETE FROM device_token WHERE fcm_token = :t").param("t", token).update(),
+                token -> jdbc.sql("DELETE FROM live_activity_token WHERE token = :t").param("t", token).update());
     }
 }

@@ -40,7 +40,7 @@ public class Notifier {
 
     private void opened(RequestRow r, String title, String body) {
         push(r.requesterId(), r, "order_updates", title, body);
-        liveActivity(r, 1, "Finding agent", null, false);
+        liveActivity(r, 1, "Finding an agent", null, false, false, null, null);
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("requestId", r.id());
         summary.put("category", r.category().name());
@@ -57,7 +57,9 @@ public class Notifier {
     public void accepted(RequestRow r) {
         String agent = firstName(r.agentId());
         push(r.requesterId(), r, "order_updates", agent + " is picking up your order", pickup(r) + " → " + drop(r));
-        liveActivity(r, 2, "Agent assigned", agent, false);
+        // The one event that may put the card up: the requester sees it from the moment an agent takes the order.
+        liveActivity(r, 2, "Agent assigned", agent, true, false, agent + " is picking up your order",
+                pickup(r) + " → " + drop(r));
         outbox.add(Outbox.BROADCAST_TAKEN, "request", r.id(), Map.of("collegeId", r.collegeId(), "requestId", r.id()));
     }
 
@@ -65,6 +67,8 @@ public class Notifier {
         push(r.requesterId(), r, "order_updates", "Bill is " + rupees(r.topupPaise()) + " higher",
                 "Approve the extra amount so " + firstName(r.agentId()) + " can buy your order");
         push(r.agentId(), r, "order_updates", "Waiting for approval", "The requester has been asked to approve the bill");
+        liveActivity(r, 2, "Approve the bill", firstName(r.agentId()), false, false, "Bill needs your approval",
+                "Open the app to approve or decline");
     }
 
     public void pickupReminder(RequestRow r) {
@@ -85,21 +89,21 @@ public class Notifier {
     public void pickedUp(RequestRow r) {
         String agent = firstName(r.agentId());
         push(r.requesterId(), r, "order_updates", "Order picked up", agent + " is on the way from " + pickup(r));
-        liveActivity(r, 3, "On the way", agent, false);
+        liveActivity(r, 3, "On the way", agent, false, false, "Order picked up", agent + " is on the way to " + drop(r));
     }
 
     public void arrived(RequestRow r) {
         String agent = firstName(r.agentId());
         push(r.requesterId(), r, "order_updates", agent + " has arrived", agent + " is at " + drop(r)
                 + ". Open the app for your code");
-        liveActivity(r, 4, "Arrived", agent, false);
+        liveActivity(r, 4, "Arrived", agent, false, false, agent + " has arrived", "Open the app for your code");
     }
 
     public void delivered(RequestRow r, long agentEarnedPaise) {
         String agent = firstName(r.agentId());
         push(r.requesterId(), r, "order_updates", "Order delivered", agent + " delivered your order to " + drop(r));
         push(r.agentId(), r, "order_updates", rupees(agentEarnedPaise) + " earned", "Settles after the hold window");
-        liveActivity(r, 4, "Delivered", agent, true);
+        liveActivity(r, 4, "Delivered", agent, false, true, "Order delivered", agent + " delivered your order");
     }
 
     /** Separate from the delivered push, and later, so the requester has had time to open what they ordered. */
@@ -111,7 +115,7 @@ public class Notifier {
 
     public void reopened(RequestRow r) {
         push(r.requesterId(), r, "order_updates", "Agent couldn't make it", "Finding another agent");
-        liveActivity(r, 1, "Finding agent", null, false);
+        liveActivity(r, 1, "Finding another agent", null, false, false, "Agent couldn't make it", "Finding another agent");
     }
 
     public void cancelled(RequestRow r, long refundPaise, boolean byRequester) {
@@ -122,13 +126,13 @@ public class Notifier {
         if (r.agentId() != null && byRequester) {
             push(r.agentId(), r, "order_updates", "Request cancelled by requester", pickup(r) + " → " + drop(r));
         }
-        liveActivity(r, 0, "Cancelled", null, true);
+        liveActivity(r, 0, "Cancelled", null, false, true, null, null);
         outbox.add(Outbox.BROADCAST_TAKEN, "request", r.id(), Map.of("collegeId", r.collegeId(), "requestId", r.id()));
     }
 
     public void expired(RequestRow r) {
         push(r.requesterId(), r, "order_updates", "No agent found", "Full refund of " + rupees(r.totalPaise()) + " initiated");
-        liveActivity(r, 0, "Expired", null, true);
+        liveActivity(r, 0, "No agent found", null, false, true, null, null);
         outbox.add(Outbox.BROADCAST_TAKEN, "request", r.id(), Map.of("collegeId", r.collegeId(), "requestId", r.id()));
     }
 
@@ -145,7 +149,7 @@ public class Notifier {
         if (r.agentId() != null) {
             push(r.agentId(), r, "order_updates", "Order issue resolved", outcome);
         }
-        liveActivity(r, 0, "Closed", null, true);
+        liveActivity(r, 0, "Closed", null, false, true, null, null);
     }
 
     public void lateCaptureRefunded(RequestRow r, long amountPaise) {
@@ -204,16 +208,26 @@ public class Notifier {
         return p;
     }
 
-    private void liveActivity(RequestRow r, int stage, String stageTitle, String agentFirstName, boolean end) {
+    /**
+     * The requester's order card (iOS Live Activity, Android Live Update). Agents never get one.
+     *
+     * @param start whether this event may create the card; only an agent taking the order does
+     */
+    private void liveActivity(RequestRow r, int stage, String stageTitle, String agentFirstName, boolean start,
+                              boolean end, String alertTitle, String alertBody) {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("requestId", r.id());
+        p.put("userId", r.requesterId());
         p.put("shortId", Ids.shortId(r.id()));
         p.put("stage", stage);
         p.put("stageTitle", stageTitle);
         p.put("agentFirstName", agentFirstName);
         p.put("pickupName", pickup(r));
         p.put("dropName", drop(r));
+        p.put("start", start);
         p.put("end", end);
+        p.put("alertTitle", alertTitle);
+        p.put("alertBody", alertBody);
         p.put("ts", System.currentTimeMillis() / 1000);
         outbox.add(Outbox.LIVE_ACTIVITY, "request", r.id(), p);
     }

@@ -121,3 +121,11 @@ Not needed in the MVP (no continuous GPS). In Phase 2 with opt-in GPS, use a `fo
 - `device_token(user_id, platform, fcm_token, app_version, last_seen_at)`, upserted at launch and on `onTokenRefresh`.
 - FCM errors `UNREGISTERED` / `INVALID_ARGUMENT` → delete. Tokens unseen for 60 days → delete.
 - Sign-out → `DELETE /devices/{token}` + topic unsubscribe + end all local Live Activities.
+
+## 8. As built (2026-12-19)
+- Only the requester gets a card, and only from `ACCEPTED` on: `Notifier.accepted` is the one event with `start: true`. Stage 1 events only update a card that already exists, e.g. after an agent drops out.
+- iOS goes **through FCM**, not direct APNs/Pushy: `message.token` is the phone's FCM token and `apns.live_activity_token` is the ActivityKit token, so the APNs key already uploaded to Firebase is used. `live_activity_token.device_fcm_token` (V12) pairs the two. Start pushes carry `input-push-token: 1`; the app files the new card's token natively, without JavaScript.
+- Push-to-start goes out only when the order has no `UPDATE` token yet. The app withdraws a dead card's token on its next launch, so a later acceptance can start a card again.
+- Android gets a data-only `LIVE_ACTIVITY` message (`priority HIGH`, `ttl 900s`, `collapse_key la_{id}`). `OrderCardMessagingService` replaces React Native Firebase's service and draws that type natively. React Native Firebase's receiver still boots its (no-op) headless JS handler for background data pushes; the card doesn't depend on it.
+- Android holds one card at a time: a new acceptance takes the slot, and the app's sync keeps the card already shown.
+- A swipe from Recents ends the card on both platforms (see the app README). The server keeps sending; a card that is gone just ignores updates.

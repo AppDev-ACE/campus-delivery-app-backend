@@ -246,7 +246,7 @@ Unregister on logout. `{token}` = the FCM token (URL-encode it). Response `204`.
 ### `POST /v1/live-activities`  (iOS Live Activity / Android equivalent push tokens)
 Request:
 ```json
-{ "requestId": "uuid", "platform": "ios", "kind": "UPDATE", "token": "<push token>" }
+{ "requestId": "uuid", "platform": "ios", "kind": "UPDATE", "token": "<push token>", "deviceToken": "<FCM token>" }
 ```
 | Field | Rules |
 |---|---|
@@ -254,6 +254,9 @@ Request:
 | `platform` | `ios` / `android` |
 | `kind` | `UPDATE` or `START` |
 | `token` | ≤ 4096 chars |
+| `deviceToken` | the phone's FCM registration token (≤ 4096 chars). FCM needs it next to the ActivityKit token, so iOS cards are only pushed when it is sent. A new `START` token replaces the phone's old one. |
+
+The requester's order card starts when an agent accepts (push-to-start on iOS 17.2+, a data message on Android), follows each stage, and ends on delivery, cancellation or expiry. Agents never get a card.
 
 Response `204`. Errors: `404 NOT_FOUND` if you're not on that request.
 

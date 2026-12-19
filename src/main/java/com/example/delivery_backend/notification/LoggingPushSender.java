@@ -24,8 +24,14 @@ public class LoggingPushSender implements PushSender {
     }
 
     @Override
-    public void sendLiveActivity(List<Device> tokens, Map<String, Object> contentState, boolean end) {
-        log.info("[live-activity] {} token(s) stage={} \"{}\" end={}", tokens.size(), contentState.get("stage"),
-                contentState.get("stageTitle"), end);
+    public void sendIosLiveActivity(LiveActivity activity, List<ActivityToken> tokens, ActivityEvent event) {
+        log.info("[live-activity] ios {} token(s) event={} stage={} \"{}\"", tokens.size(), event.wire, activity.stage(),
+                activity.stageTitle());
+    }
+
+    @Override
+    public void sendAndroidLiveActivity(LiveActivity activity, List<Device> devices) {
+        log.info("[live-activity] android {} device(s) stage={} \"{}\" end={}", devices.size(), activity.stage(),
+                activity.stageTitle(), activity.end());
     }
 }
