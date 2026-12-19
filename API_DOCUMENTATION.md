@@ -798,6 +798,10 @@ Response `200`:
   ]
 }
 ```
+`imageUploadEnabled` (boolean) is also in the response: `true` when the server has storage for photos
+(`STORAGE_PROVIDER=s3` or `local`). Show the photo button only then.
+A photo message has `"body": "Photo"` and an `image` object: `{ "id": "<clientMsgId>", "expiresAt": "..." }`.
+
 Messages are in ascending `id` order. Fetching marks the other person's messages as read.
 Errors: `404 NOT_FOUND` (not a participant), `409 INVALID_STATE` (no agent yet).
 
@@ -813,6 +817,27 @@ Request:
 
 Response `200`: the message object. If a phone number was hidden, `masked: true` and a `hint` string is included: show it to the user.
 Errors: `409 CHAT_CLOSED`, `409 INVALID_STATE`, `400 VALIDATION_FAILED`.
+
+### `PUT /v1/chats/{requestId}/images/{clientMsgId}`  (send a photo)
+`multipart/form-data` with one part named **`photo`**: a JPEG or PNG, **≤ 4 MB** (checked by its bytes, not the file name).
+`clientMsgId` (1–64 letters, digits, `-`, `_`; a UUID is fine) is also the photo's id. Retrying with the same id returns
+the message already stored. The photo goes through the API into object storage (the B2 bucket, under
+`chats/<requestId>/`); the other person gets a push saying "Photo". Up to 20 photos per person per delivery; rate
+limit 10 per minute.
+
+Response `200`: the message object with `image`.
+Errors: `400 CHAT_IMAGE_INVALID` (no `photo` part, or not a JPEG/PNG), `413 CHAT_IMAGE_SIZE`,
+`409 CHAT_IMAGE_CONFLICT` (that id is already a text message), `409 CHAT_IMAGE_LIMIT`, `409 CHAT_CLOSED`,
+`503 STORAGE_NOT_CONFIGURED`.
+
+### `GET /v1/chats/{requestId}/images/{imageId}`  (show a photo)
+With the normal `Authorization` header. Only the requester and the current agent can load it.
+Response `200`: the image bytes (`image/jpeg` or `image/png`, `Cache-Control: no-store, private`).
+Errors: `404 NOT_FOUND`, `410 CHAT_IMAGE_EXPIRED` (7 days after sending, or the file was deleted from the bucket).
+
+**Bucket clean-up:** the API stops serving a photo after 7 days. To also delete the files, add a lifecycle rule
+on the bucket for the prefix `chats/` (B2: Lifecycle Settings → custom rule, file name prefix `chats/`, hide after 8 days,
+delete 1 day after hiding).
 
 ---
 

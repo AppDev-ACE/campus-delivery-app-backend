@@ -30,7 +30,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
             new Rule("POST", Pattern.compile("^/v1/requests/[^/]+/handover$"), "handover", 10, Duration.ofMinutes(1)),
             new Rule("GET", Pattern.compile("^/v1/requests/[^/]+/otp$"), "otp", 10, Duration.ofMinutes(1)),
             new Rule("POST", Pattern.compile("^/v1/payments/verify$"), "verify", 20, Duration.ofMinutes(1)),
-            new Rule("POST", Pattern.compile("^/v1/chats/[^/]+/messages$"), "chat", 20, Duration.ofMinutes(1)));
+            new Rule("POST", Pattern.compile("^/v1/chats/[^/]+/messages$"), "chat", 20, Duration.ofMinutes(1)),
+            new Rule("PUT", Pattern.compile("^/v1/chats/[^/]+/images/[^/]+$"), "chat-image", 10, Duration.ofMinutes(1)));
 
     private static final Rule DEFAULT = new Rule("*", null, "default", 60, Duration.ofMinutes(1));
     private static final Rule ANON = new Rule("*", null, "anon", 30, Duration.ofMinutes(1));

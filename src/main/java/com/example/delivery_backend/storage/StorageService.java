@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
@@ -31,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -165,6 +167,57 @@ public class StorageService {
         Path tmp = Files.createTempFile(target.getParent(), "up", ".tmp");
         Files.write(tmp, bytes);
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** True when files can be stored (local disk or an S3 bucket): chat photos are offered only then. */
+    public boolean enabled() {
+        return local() || s3();
+    }
+
+    /** Stores a file the server already checked (chat photos go through the API, unlike bill photos). */
+    public void put(String key, byte[] bytes, String contentType) throws IOException {
+        if (key.contains("..")) {
+            throw ApiException.validation("Bad key");
+        }
+        if (s3()) {
+            s3.putObject(r -> r.bucket(bucket).key(key).contentType(contentType), RequestBody.fromBytes(bytes));
+            return;
+        }
+        if (!local()) {
+            throw ApiException.unavailable("STORAGE_NOT_CONFIGURED", "Photo uploads are not configured on this server");
+        }
+        Path target = localPath(key);
+        Files.createDirectories(target.getParent());
+        Path tmp = Files.createTempFile(target.getParent(), "up", ".tmp");
+        Files.write(tmp, bytes);
+        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** The stored file, or empty if it is gone (deleted by a bucket lifecycle rule, for example). */
+    public Optional<byte[]> get(String key) throws IOException {
+        if (key.contains("..")) {
+            return Optional.empty();
+        }
+        if (s3()) {
+            try {
+                return Optional.of(s3.getObjectAsBytes(r -> r.bucket(bucket).key(key)).asByteArray());
+            } catch (NoSuchKeyException e) {
+                return Optional.empty();
+            }
+        }
+        if (!local()) {
+            return Optional.empty();
+        }
+        Path file = localPath(key);
+        return Files.exists(file) ? Optional.of(Files.readAllBytes(file)) : Optional.empty();
+    }
+
+    private Path localPath(String key) {
+        Path target = dir.resolve(key).normalize();
+        if (!target.startsWith(dir.normalize())) {
+            throw ApiException.validation("Bad key");
+        }
+        return target;
     }
 
     public boolean exists(String key) {

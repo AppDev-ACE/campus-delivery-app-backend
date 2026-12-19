@@ -46,6 +46,17 @@ public class ProblemAdvice {
         return problem(400, "VALIDATION_FAILED", "Malformed request: " + ex.getClass().getSimpleName());
     }
 
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> tooLarge(Exception ex) {
+        return problem(413, "CHAT_IMAGE_SIZE", "Photo must be at most 4 MB");
+    }
+
+    @ExceptionHandler({org.springframework.web.multipart.support.MissingServletRequestPartException.class,
+            org.springframework.web.multipart.MultipartException.class})
+    public ResponseEntity<Map<String, Object>> badPart(Exception ex) {
+        return problem(400, "CHAT_IMAGE_INVALID", "Attach a JPEG or PNG photo in the \"photo\" field");
+    }
+
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<Map<String, Object>> method(HttpRequestMethodNotSupportedException ex) {
         return problem(405, "METHOD_NOT_ALLOWED", ex.getMessage());
