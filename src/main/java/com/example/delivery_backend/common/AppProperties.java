@@ -37,7 +37,11 @@ public record AppProperties(
     public record Crypto(String dataKey, String otpPepper) {
     }
 
-    public record Storage(String provider, String localDir, String signingKey) {
+    public record Storage(String provider, String localDir, String signingKey, S3 s3) {
+    }
+
+    /** Any S3-compatible bucket (Backblaze B2, R2, Garage, AWS); endpoint empty means AWS itself. */
+    public record S3(String endpoint, String region, String bucket, String accessKey, String secretKey) {
     }
 
     public record Timers(Duration paymentTimeout, Duration openExpiry, Duration topupTimeout, Duration holdWindow,

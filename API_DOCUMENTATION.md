@@ -769,8 +769,11 @@ Errors: `503 STORAGE_NOT_CONFIGURED`.
 ### `PUT {putUrl}`  (direct upload; **no** Authorization header)
 - Header: `Content-Type: image/jpeg`
 - Body: raw JPEG bytes, **≤ 2 MB**
-- Response `204`.
-- Errors: `403 UPLOAD_URL_INVALID` (expired/bad signature), `400 VALIDATION_FAILED` (not a JPEG / too big).
+- Response `204` (local) or `200` (s3). Treat any 2xx as success.
+- Errors, `local` provider: `403 UPLOAD_URL_INVALID` (expired/bad signature), `400 VALIDATION_FAILED` (not a JPEG / too big).
+- Errors, `s3` provider (e.g. Backblaze B2): the bucket answers directly, `403` with an XML body for an expired URL or a
+  wrong `Content-Type`. The bucket can't check size or format, so a photo over 2 MB or not a JPEG is deleted and
+  refused at `/pickup` with `400 VALIDATION_FAILED` ("Photo must be at most 2 MB" / "Not a JPEG image"): upload again.
 
 Compress the photo on the device before upload. Then call `POST /v1/requests/{id}/pickup` with the `key`.
 
