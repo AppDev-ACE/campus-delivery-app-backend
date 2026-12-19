@@ -81,7 +81,8 @@ public class FirebaseTokenVerifier implements TokenVerifier {
                     claims.getStringClaim("phone_number"),
                     claims.getStringClaim("name"),
                     claims.getStringClaim("picture"),
-                    "admin".equals(claims.getClaim("role")) || Boolean.TRUE.equals(claims.getClaim("admin")));
+                    "admin".equals(claims.getClaim("role")) || Boolean.TRUE.equals(claims.getClaim("admin")),
+                    claims.getExpirationTime().toInstant());
         } catch (ParseException e) {
             throw new InvalidTokenException("Malformed claims", false);
         }

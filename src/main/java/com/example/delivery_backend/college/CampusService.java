@@ -1,6 +1,7 @@
 package com.example.delivery_backend.college;
 
 import com.example.delivery_backend.common.ApiException;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -20,10 +21,19 @@ import java.util.concurrent.ConcurrentHashMap;
 public class CampusService {
 
     private final JdbcClient jdbc;
+    private final ApplicationEventPublisher events;
     private final Map<UUID, Map<String, Integer>> matrixCache = new ConcurrentHashMap<>();
 
-    public CampusService(JdbcClient jdbc) {
+    public CampusService(JdbcClient jdbc, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
+        this.events = events;
+    }
+
+    public record LocationsChanged(UUID collegeId) {
+    }
+
+    public void locationsChanged(UUID collegeId) {
+        events.publishEvent(new LocationsChanged(collegeId));
     }
 
     public List<Location> locations(UUID collegeId, boolean activeOnly) {

@@ -27,6 +27,12 @@ public class RequestRepository {
                 .query(RequestRow.MAPPER).optional().orElseThrow(ApiException::notFound);
     }
 
+    /** A timer never waits behind a user or a different worker transitioning the same order. */
+    public Optional<RequestRow> claim(UUID id) {
+        return jdbc.sql("SELECT * FROM delivery_request WHERE id = :id FOR UPDATE SKIP LOCKED")
+                .param("id", id).query(RequestRow.MAPPER).optional();
+    }
+
     /** Starts the pickup window on acceptance or when a top-up clears. The caller holds the request lock. */
     public void startPickupWindow(UUID id) {
         jdbc.sql("""

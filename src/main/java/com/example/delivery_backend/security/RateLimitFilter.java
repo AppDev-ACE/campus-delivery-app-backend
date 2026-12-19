@@ -31,8 +31,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
             new Rule("GET", Pattern.compile("^/v1/requests/[^/]+/otp$"), "otp", 10, Duration.ofMinutes(1)),
             new Rule("POST", Pattern.compile("^/v1/payments/verify$"), "verify", 20, Duration.ofMinutes(1)),
             new Rule("POST", Pattern.compile("^/v1/chats/[^/]+/messages$"), "chat", 20, Duration.ofMinutes(1)),
-            new Rule("PUT", Pattern.compile("^/v1/chats/[^/]+/images/[^/]+$"), "chat-image", 10, Duration.ofMinutes(1)),
-            new Rule("PUT", Pattern.compile("^/v1/requests/[^/]+/attachments/[^/]+$"), "request-photo", 10, Duration.ofMinutes(1)));
+            new Rule("PUT", Pattern.compile("^/v1/chats/[^/]+/images/[^/]+/upload$"), "chat-presign", 10, Duration.ofMinutes(1)),
+            new Rule("PUT", Pattern.compile("^/v1/requests/[^/]+/attachments/[^/]+/upload$"), "attachment-presign", 10, Duration.ofMinutes(1)),
+            new Rule("PUT", Pattern.compile("^/v1/chats/[^/]+/images/[^/]+(?:/complete)?$"), "chat-image", 10, Duration.ofMinutes(1)),
+            new Rule("PUT", Pattern.compile("^/v1/requests/[^/]+/attachments/[^/]+(?:/complete)?$"), "request-photo", 10, Duration.ofMinutes(1)));
 
     /**
      * Reads and writes have separate budgets. The app polls a few screens at once while a delivery is moving

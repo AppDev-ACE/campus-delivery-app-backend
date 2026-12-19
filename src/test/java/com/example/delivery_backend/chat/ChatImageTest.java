@@ -50,7 +50,7 @@ class ChatImageTest {
                 .satisfies(m -> assertThat(m).containsKey("image"));
         assertThat(chat.imageUploadEnabled()).isTrue();
 
-        ChatService.Image image = chat.image(delivery, agent.id(), id);
+        var image = chat.image(delivery, agent.id(), id);
         assertThat(image.bytes()).isEqualTo(JPEG);
         assertThat(image.contentType()).isEqualTo("image/jpeg");
         assertThatThrownBy(() -> chat.image(delivery, stranger.id(), id))

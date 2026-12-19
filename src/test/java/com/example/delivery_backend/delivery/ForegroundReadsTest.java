@@ -1,0 +1,221 @@
+package com.example.delivery_backend.delivery;
+
+import com.example.delivery_backend.common.Json;
+import com.example.delivery_backend.me.UserRepository;
+import com.example.delivery_backend.notification.OutboxDispatcher;
+import com.example.delivery_backend.notification.PushSender;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "app.auth.mode=dev", "app.payments.provider=fake", "app.jobs.enabled=false",
+        "app.storage.provider=local", "app.storage.local-dir=${java.io.tmpdir}/foreground-reads"})
+class ForegroundReadsTest {
+    private static final UUID COLLEGE = UUID.fromString("01938000-0000-7000-8000-000000000001");
+    private static final UUID PICKUP = UUID.fromString("01938000-0000-7000-8000-100000000045");
+    private static final UUID DROP = UUID.fromString("01938000-0000-7000-8000-100000000000");
+    private static final byte[] JPEG = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, 1, 2, 3};
+
+    @Autowired private JdbcClient jdbc;
+    @Autowired private OutboxDispatcher dispatcher;
+    @Autowired private RequestAttachmentService attachments;
+    @Autowired private UserRepository users;
+    @MockitoBean private PushSender pushes;
+    @LocalServerPort private int port;
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @Test
+    void orderValidatorsArePrivateAndCoverChangesOutsideTheStatus() throws Exception {
+        UUID requester = student();
+        UUID agent = student();
+        UUID id = delivery(requester, agent);
+        String path = "/v1/requests/" + id;
+        String list = "/v1/requests?role=agent&status=active";
+        var order = get(requester, path, null);
+        assertThat(order.statusCode()).isEqualTo(200);
+        assertThat(order.headers().firstValue("Cache-Control").orElseThrow()).contains("private", "no-cache");
+        String baseline = tag(order);
+        assertThat(baseline).contains("order-v0-");
+        unchanged(requester, path, baseline);
+        unchanged(requester, path, "\"old\", " + baseline);
+        assertThat(get(student(), path, baseline).statusCode()).isEqualTo(404);
+        assertThat(get(agent, path, baseline).statusCode()).isEqualTo(200);
+        String jobs = tag(get(agent, list, null));
+        unchanged(agent, list, jobs);
+
+        attachments.add(id, users.byId(requester).orElseThrow(), "bill", JPEG);
+        var withPhoto = get(requester, path, baseline);
+        assertThat(withPhoto.statusCode()).isEqualTo(200);
+        assertThat(Json.tree(withPhoto.body()).path("attachments").size()).isEqualTo(1);
+        assertThat(get(agent, list, jobs).statusCode()).isEqualTo(200);
+        String photos = tag(withPhoto);
+        jdbc.sql("UPDATE app_user SET display_name = 'New name' WHERE id = :a").param("a", agent).update();
+        var renamed = get(requester, path, photos);
+        assertThat(renamed.body()).contains("New");
+        jdbc.sql("INSERT INTO agent_profile (user_id, lat, lng, located_at) VALUES (:a, 10.7, 79.01, now())")
+                .param("a", agent).update();
+        var moved = get(requester, path, tag(renamed));
+        assertThat(moved.body()).contains("agentLocation");
+        jdbc.sql("UPDATE agent_profile SET located_at = now() - interval '3 minutes' WHERE user_id = :a")
+                .param("a", agent).update();
+        assertThat(get(requester, path, tag(moved)).body()).doesNotContain("agentLocation").isNotEmpty();
+        jdbc.sql("UPDATE delivery_request SET agent_id = null, status = 'OPEN', version = version + 1 WHERE id = :id")
+                .param("id", id).update();
+        assertThat(get(agent, path, "*").statusCode()).isEqualTo(404);
+        assertThat(get(agent, list, jobs).body()).isEqualTo("{\"items\":[]}");
+    }
+
+    @Test
+    void staticReadsAndHomeRespectScope() throws Exception {
+        UUID requester = student();
+        UUID agent = student();
+        UUID order = delivery(requester, agent);
+        for (String path : new String[]{"/v1/campus/locations", "/v1/config/app"}) {
+            var response = get(requester, path, null);
+            assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("max-age=600");
+            unchanged(requester, path, tag(response));
+        }
+        var home = Json.tree(get(requester, "/v1/home", null).body());
+        assertThat(home.path("orders").path("items").get(0).path("id").asText()).isEqualTo(order.toString());
+        assertThat(home.path("jobs").path("items").size()).isZero();
+        assertThat(home.path("feed").path("code").asText()).isEqualTo("KYC_REQUIRED");
+        assertThat(home.path("recent").path("items").isArray()).isTrue();
+        assertThat(home.path("notifications").path("unread").asInt()).isZero();
+        assertThat(home.toString()).doesNotContain("dropCoordinates");
+        var other = Json.tree(get(agent, "/v1/home?agentMode=false", null).body());
+        assertThat(other.path("jobs").path("items").size()).isEqualTo(1);
+        assertThat(other.path("feed").has("code")).isFalse();
+
+        jdbc.sql("UPDATE delivery_request SET status = 'DELIVERED', delivered_at = now() WHERE id = :id")
+                .param("id", order).update();
+        assertThat(get(agent, "/v1/home", null).body()).contains("\"earnedPaise\":2000");
+        assertThat(get(requester, "/v1/home", null).body()).contains("\"amountPaidPaise\":3000");
+        String history = "/v1/requests?status=past&role=requester";
+        unchanged(requester, history, tag(get(requester, history, null)));
+    }
+
+    @Test
+    void committedEventsReachOnlyTheirAudienceOverHttp() throws Exception {
+        UUID requester = student();
+        UUID agent = student();
+        UUID outsider = student();
+        UUID id = delivery(requester, agent);
+        assertThat(get(null, "/v1/events", null).statusCode()).isEqualTo(401);
+        try (var mine = stream(requester); var other = stream(outsider); var assigned = stream(agent)) {
+            // Mark any existing work done first, so these are the only events exercised.
+            jdbc.sql("UPDATE outbox_event SET processed_at = now() WHERE processed_at IS NULL").update();
+            String secret = "private-message-body";
+            var message = http.send(request(requester, "/v1/chats/" + id + "/messages")
+                    .header("Content-Type", "application/json").header("Idempotency-Key", UUID.randomUUID().toString())
+                    .POST(HttpRequest.BodyPublishers.ofString(Json.write(Map.of("clientMsgId", "m1", "body", secret)))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(message.statusCode()).isEqualTo(200);
+            dispatcher.dispatchRealtimeBatch();
+            String chat = next(assigned);
+            assertThat(chat).contains("event:chat.message", id.toString(), Json.tree(message.body()).path("id").asText())
+                    .doesNotContain(secret, "agentId", "requesterId");
+            assertThat(next(mine)).contains("event:chat.message");
+            dispatcher.dispatchBatch();
+            assertThat(next(assigned)).contains("event:notification.new").doesNotContain(secret);
+            jdbc.sql("UPDATE delivery_request SET agent_id = null, status = 'OPEN', version = version + 1 WHERE id = :r")
+                    .param("r", id).update();
+            dispatcher.dispatchRealtimeBatch();
+            assertThat(next(mine)).contains("event:order.updated", id.toString(), "\"version\":1");
+            assertThat(next(assigned)).contains("event:order.updated", id.toString());
+            // The outsider's first event is a generic college feed refresh, with no request identifier.
+            assertThat(next(other)).contains("event:feed.changed").doesNotContain(id.toString(), secret);
+            assertThat(get(agent, "/v1/requests/" + id, null).statusCode()).isEqualTo(404);
+        }
+    }
+
+    private BufferedReader stream(UUID user) throws Exception {
+        var response = http.send(request(user, "/v1/events").header("Accept", "text/event-stream").GET().build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type").orElseThrow()).startsWith("text/event-stream");
+        var reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+        assertThat(next(reader)).contains(":connected");
+        return reader;
+    }
+
+    private static String next(BufferedReader reader) throws Exception {
+        return CompletableFuture.supplyAsync(() -> {
+            StringBuilder event = new StringBuilder();
+            try {
+                String line;
+                while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                    event.append(line).append('\n');
+                }
+                return event.toString();
+            } catch (Exception ex) {
+                throw new IllegalStateException(ex);
+            }
+        }).get(5, TimeUnit.SECONDS);
+    }
+
+    private void unchanged(UUID user, String path, String etag) throws Exception {
+        var second = get(user, path, etag);
+        assertThat(second.statusCode()).isEqualTo(304);
+        assertThat(second.body()).isEmpty();
+        assertThat(etag).endsWith(tag(second));
+    }
+
+    private static String tag(HttpResponse<String> response) {
+        return response.headers().firstValue("ETag").orElseThrow();
+    }
+
+    private HttpRequest.Builder request(UUID user, String path) {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(6));
+        if (user == null) return builder;
+        String token = Json.write(Map.of("uid", user.toString(), "email", user + "@sastra.ac.in"));
+        return builder.header("Authorization", "Bearer dev." +
+                Base64.getUrlEncoder().withoutPadding().encodeToString(token.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private HttpResponse<String> get(UUID user, String path, String etag) throws Exception {
+        var builder = request(user, path);
+        if (etag != null) builder.header("If-None-Match", etag);
+        return http.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private UUID student() {
+        UUID id = UUID.randomUUID();
+        jdbc.sql("INSERT INTO app_user (id, college_id, firebase_uid, email) VALUES (:id, :c, :uid, :email)")
+                .param("id", id).param("c", COLLEGE).param("uid", id.toString()).param("email", id + "@sastra.ac.in").update();
+        return id;
+    }
+
+    private UUID delivery(UUID requester, UUID agent) {
+        UUID delivery = UUID.randomUUID();
+        jdbc.sql("""
+                INSERT INTO delivery_request (id, college_id, requester_id, agent_id, status, category, title,
+                    size_class, pickup_location_id, drop_location_id, distance_m, pricing_version,
+                    delivery_fee_paise, convenience_fee_paise, commission_paise, agent_share_paise,
+                    cancel_fee_paise, total_paise, accepted_at)
+                VALUES (:id, :college, :requester, :agent, 'ACCEPTED', 'OTHER', 'Notebook',
+                    'SMALL', :pickup, :drop, 100, 1, 2500, 500, 500, 2000, 0, 3000, now())""")
+                .param("id", delivery).param("college", COLLEGE).param("requester", requester)
+                .param("agent", agent).param("pickup", PICKUP).param("drop", DROP).update();
+        return delivery;
+    }
+}

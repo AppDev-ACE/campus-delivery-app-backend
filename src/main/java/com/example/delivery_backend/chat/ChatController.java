@@ -2,6 +2,7 @@ package com.example.delivery_backend.chat;
 
 import com.example.delivery_backend.common.V1Api;
 import com.example.delivery_backend.security.AuthPrincipal;
+import com.example.delivery_backend.storage.PhotoTransfer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -56,13 +57,29 @@ public class ChatController {
         return chat.sendImage(requestId, principal.requireUser(), imageId, photo.getBytes());
     }
 
+    @PutMapping("/v1/chats/{requestId}/images/{imageId}/upload")
+    public ResponseEntity<Map<String, Object>> upload(AuthPrincipal principal, @PathVariable UUID requestId,
+                                                       @PathVariable String imageId, @Valid @RequestBody PhotoTransfer.Start body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore().cachePrivate())
+                .body(chat.startImage(requestId, principal.requireUser(), imageId, body.contentType()));
+    }
+
+    @PutMapping("/v1/chats/{requestId}/images/{imageId}/complete")
+    public Map<String, Object> complete(AuthPrincipal principal, @PathVariable UUID requestId,
+                                        @PathVariable String imageId, @Valid @RequestBody PhotoTransfer.Finish body)
+            throws IOException {
+        return chat.finishImage(requestId, principal.requireUser(), imageId, body);
+    }
+
+    @GetMapping("/v1/chats/{requestId}/images/{imageId}/url")
+    public ResponseEntity<Map<String, Object>> url(AuthPrincipal principal, @PathVariable UUID requestId,
+                                                    @PathVariable String imageId) {
+        return chat.image(requestId, principal.userId(), imageId).grant();
+    }
+
     @GetMapping("/v1/chats/{requestId}/images/{imageId}")
     public ResponseEntity<byte[]> image(AuthPrincipal principal, @PathVariable UUID requestId, @PathVariable String imageId)
             throws IOException {
-        ChatService.Image image = chat.image(requestId, principal.userId(), imageId);
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(image.contentType()))
-                .cacheControl(CacheControl.noStore().cachePrivate())
-                .body(image.bytes());
+        return chat.image(requestId, principal.userId(), imageId).legacy();
     }
 }

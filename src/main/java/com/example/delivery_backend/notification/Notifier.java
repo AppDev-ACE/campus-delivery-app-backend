@@ -166,6 +166,9 @@ public class Notifier {
     }
 
     public void chatMessage(RequestRow r, UUID recipientId, UUID messageId, String senderFirstName, String body) {
+        outbox.add(Outbox.REALTIME, "request", r.id(), Map.of(
+                "kind", "chat.message", "requestId", r.id(), "id", messageId,
+                "requesterId", r.requesterId(), "agentId", r.agentId()));
         int characters = body.codePointCount(0, body.length());
         String preview = characters > 80 ? body.substring(0, body.offsetByCodePoints(0, 80)) + "…" : body;
         outbox.add(Outbox.PUSH, "request", r.id(),

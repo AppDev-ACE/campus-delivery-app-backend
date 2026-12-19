@@ -66,6 +66,7 @@ public class AdminService {
                 .param("active", in.active() == null || in.active()).param("sort", in.sortOrder() == null ? 0 : in.sortOrder())
                 .update();
         audit(adminId, "LOCATION_CREATE", "campus_location", id.toString(), null, in);
+        campus.locationsChanged(collegeId);
         return campus.location(id).orElseThrow();
     }
 
@@ -85,6 +86,7 @@ public class AdminService {
                 .param("sort", in.sortOrder()).param("id", id).update();
         audit(adminId, "LOCATION_UPDATE", "campus_location", id.toString(), before, in);
         campus.invalidateDistances(collegeId);
+        campus.locationsChanged(collegeId);
         return campus.location(id).orElseThrow();
     }
 

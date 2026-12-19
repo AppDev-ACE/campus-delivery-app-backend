@@ -256,9 +256,8 @@ public class AgentFlowService {
         return extended;
     }
 
-    @Transactional
-    public void checkPickupTimer(UUID requestId) {
-        RequestRow r = requests.lock(requestId);
+    /** The timer worker has claimed this request for the duration of its transaction. */
+    public void checkPickupTimer(RequestRow r) {
         if (!"ACCEPTED".equals(r.status()) || r.agentId() == null || r.pickupDeadlineAt() == null) {
             return;
         }

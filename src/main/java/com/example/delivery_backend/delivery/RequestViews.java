@@ -58,7 +58,7 @@ public class RequestViews {
         v.put("hasBillPhoto", r.billPhotoKey() != null);
         var photos = attachments.views(r);
         v.put("attachments", photos);
-        v.put("canAddAttachment", attachments.canAdd(r, attachments.count(r.id())));
+        v.put("canAddAttachment", attachments.canAdd(r, photos.size()));
         v.put("otpAvailable", r.otpCipher() != null && Set.of("ACCEPTED", "AWAITING_TOPUP", "PICKED_UP").contains(r.status()));
         if (r.agentId() != null) {
             v.put("agent", agentCard(r.agentId()));
@@ -81,13 +81,14 @@ public class RequestViews {
         Map<String, Object> v = base(r);
         v.put("description", r.description());
         v.put("parcel", parcel(r));
-        v.put("requesterFirstName", users.byId(r.requesterId()).map(UserRow::firstName).orElse("Student"));
+        var requester = users.byId(r.requesterId());
+        v.put("requesterFirstName", requester.map(UserRow::firstName).orElse("Student"));
         v.put("attachments", attachments.views(r));
         boolean afterPickup = Set.of("PICKED_UP", "DELIVERED", "DISPUTED").contains(r.status());
         v.put("dropDetail", afterPickup ? crypto.decrypt(r.dropDetailEncrypted()) : null);
         // Only if the requester chose to share it for this order, and only while it is being delivered.
         if (r.sharePhone() && RequestRow.AGENT_ACTIVE.contains(r.status())) {
-            users.byId(r.requesterId()).ifPresent(u -> v.put("requesterPhone", u.phoneE164()));
+            requester.ifPresent(u -> v.put("requesterPhone", u.phoneE164()));
         }
         v.put("earnPaise", r.agentSharePaise());
         v.put("itemEstimatePaise", r.itemEstimatePaise());

@@ -3,6 +3,11 @@ package com.example.delivery_backend.storage;
 import com.example.delivery_backend.common.ApiException;
 import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.CryptoService;
+import com.example.delivery_backend.common.ImageFiles;
+import com.example.delivery_backend.storage.PhotoTransfer.Download;
+import com.example.delivery_backend.storage.PhotoTransfer.Finish;
+import com.example.delivery_backend.storage.PhotoTransfer.Stored;
+import com.example.delivery_backend.storage.PhotoTransfer.Target;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -15,6 +20,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.MetadataDirective;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -174,7 +180,112 @@ public class StorageService {
         return local() || s3();
     }
 
-    /** Stores a file the server already checked (chat photos go through the API, unlike bill photos). */
+    /** Multipart compatibility path for older clients and local development. */
+    public Stored storePhoto(Target target, byte[] bytes) throws IOException {
+        target.kind().requireSize(bytes == null ? 0 : bytes.length);
+        String type = ImageFiles.type(bytes);
+        target.kind().requireType(type);
+        String key = target.immutable(type);
+        put(key, bytes, type);
+        return new Stored(key, type, bytes.length);
+    }
+
+    public Map<String, Object> beginPhoto(Target target, String type) {
+        target.kind().requireType(type);
+        if (local()) return Map.of("multipart", true);
+        requireBucket();
+        UUID id = UUID.randomUUID();
+        var signed = presigner.presignPutObject(r -> r.signatureDuration(URL_TTL)
+                .putObjectRequest(o -> o.bucket(bucket).key(target.pending(id, type)).contentType(type)));
+        return Map.of("uploadId", id, "putUrl", signed.url().toString(), "expiresAt", signed.expiration(),
+                "contentType", type, "maxBytes", ImageFiles.MAX_BYTES);
+    }
+
+    /**
+     * The phone can PUT only to a short-lived staging key. Copy in the bucket to a
+     * server-only, unique key so a second PUT cannot replace a validated photo.
+     * Validate the exact published object, even on stores without versioning.
+     */
+    public Stored finishPhoto(Target target, Finish finish) throws IOException {
+        requireBucket();
+        var kind = target.kind();
+        String type = finish.contentType();
+        kind.requireType(type);
+        String pending = target.pending(finish.uploadId(), type);
+        String key = target.immutable(type);
+        boolean copied = false;
+        boolean valid = false;
+        try {
+            HeadObjectResponse source = s3.headObject(r -> r.bucket(bucket).key(pending));
+            kind.requireSize(source.contentLength() == null ? 0 : source.contentLength());
+            if (!type.equals(source.contentType()) || source.lastModified() == null
+                    || source.lastModified().isBefore(clock.instant().minus(URL_TTL.multipliedBy(2)))) {
+                throw kind.invalid();
+            }
+            s3.copyObject(r -> {
+                r.sourceBucket(bucket).sourceKey(pending).destinationBucket(bucket).destinationKey(key)
+                        .metadataDirective(MetadataDirective.REPLACE).contentType(type).cacheControl("private, no-store");
+                if (source.versionId() != null) r.sourceVersionId(source.versionId());
+                else if (source.eTag() != null) r.copySourceIfMatch(source.eTag());
+            });
+            copied = true;
+            HeadObjectResponse stored = s3.headObject(r -> r.bucket(bucket).key(key));
+            kind.requireSize(stored.contentLength() == null ? 0 : stored.contentLength());
+            if (!type.equals(stored.contentType()) || !stored.contentLength().equals(source.contentLength())
+                    || !type.equals(ImageFiles.type(prefix(key)))) {
+                throw kind.invalid();
+            }
+            valid = true;
+            return new Stored(key, type, stored.contentLength().intValue());
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404 || e.statusCode() == 412) throw kind.invalid();
+            throw e;
+        } finally {
+            if (copied && !valid) discard(key);
+            discard(pending);
+        }
+    }
+
+    private byte[] prefix(String key) throws IOException {
+        try (var stream = s3.getObject(o -> o.bucket(bucket).key(key).range("bytes=0-7"))) {
+            byte[] bytes = stream.readNBytes(8);
+            // Even a misconfigured store that ignored Range must not send the rest.
+            if (stream.response().contentLength() == null || stream.response().contentLength() > 8) stream.abort();
+            return bytes;
+        }
+    }
+
+    private void requireBucket() {
+        if (!s3()) {
+            throw ApiException.unavailable("STORAGE_NOT_CONFIGURED", "Direct photo uploads require object storage");
+        }
+    }
+
+    public void discard(String key) {
+        try {
+            delete(key);
+        } catch (IOException | RuntimeException e) {
+            log.warn("Could not remove an unused photo from storage", e);
+        }
+    }
+
+    public Optional<Download> download(String key, String contentType, Instant cacheUntil) {
+        if (key == null || key.contains("..")) return Optional.empty();
+        Instant now = clock.instant();
+        Instant end = now.plus(URL_TTL);
+        if (cacheUntil != null && cacheUntil.isBefore(end)) end = cacheUntil;
+        long seconds = Duration.between(now, end).toSeconds();
+        if (seconds < 1) return Optional.empty();
+        if (s3()) {
+            var request = presigner.presignGetObject(r -> r.signatureDuration(Duration.ofSeconds(seconds))
+                    .getObjectRequest(o -> o.bucket(bucket).key(key).responseCacheControl("private, no-store")));
+            return Optional.of(new Download(contentType, URI.create(request.url().toString()),
+                    request.expiration(), cacheUntil, null));
+        }
+        if (!local() || !Files.isRegularFile(localPath(key))) return Optional.empty();
+        return Optional.of(new Download(contentType, null, end, cacheUntil, localPath(key)));
+    }
+
     public void put(String key, byte[] bytes, String contentType) throws IOException {
         if (key.contains("..")) {
             throw ApiException.validation("Bad key");
@@ -193,17 +304,10 @@ public class StorageService {
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
-    /** The stored file, or empty if it is gone (deleted by a bucket lifecycle rule, for example). */
+    /** Local-disk lookup only. Object storage downloads always use a signed URL. */
     public Optional<byte[]> get(String key) throws IOException {
         if (key.contains("..")) {
             return Optional.empty();
-        }
-        if (s3()) {
-            try {
-                return Optional.of(s3.getObjectAsBytes(r -> r.bucket(bucket).key(key)).asByteArray());
-            } catch (NoSuchKeyException e) {
-                return Optional.empty();
-            }
         }
         if (!local()) {
             return Optional.empty();

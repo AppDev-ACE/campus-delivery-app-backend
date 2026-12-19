@@ -9,6 +9,7 @@ import com.example.delivery_backend.delivery.RequestRepository;
 import com.example.delivery_backend.delivery.RequestRow;
 import com.example.delivery_backend.me.UserRow;
 import com.example.delivery_backend.notification.Notifier;
+import com.example.delivery_backend.storage.PhotoTransfer;
 import com.example.delivery_backend.storage.StorageService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +18,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -26,14 +28,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Masked requester ↔ agent chat (PLANS/08 §3), REST version (the plan's polling fallback). Open from ACCEPTED until
  * 24 h after a final state; only the requester and the CURRENT agent can read or write (a re-assigned agent loses
  * access immediately).
- * Photos (PUT/GET /v1/chats/{id}/images/{clientMsgId}) go through this API, which checks them and keeps the file in
- * object storage (the B2 bucket under chats/{requestId}/, or local disk in dev); the row only holds the key.
+ * The app transfers photos directly to object storage. This API authorizes each transfer, validates uploads
+ * and stores the key on the chat row. Older clients and local development can still use multipart.
  */
 @Service
 public class ChatService {
@@ -46,11 +47,7 @@ public class ChatService {
     public static final long MAX_IMAGE_BYTES = ImageFiles.MAX_BYTES;
     static final int MAX_IMAGES_PER_SENDER = 20;
     static final Duration IMAGE_TTL = Duration.ofDays(7);
-    private static final Pattern IMAGE_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final String PHOTO_BODY = "Photo";
-
-    public record Image(byte[] bytes, String contentType) {
-    }
 
     private static final RowMapper<Map<String, Object>> MESSAGE = (rs, n) -> {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -73,9 +70,11 @@ public class ChatService {
     private final AppProperties props;
     private final Clock clock;
     private final StorageService storage;
+    private final TransactionTemplate tx;
 
     public ChatService(JdbcClient jdbc, RequestRepository requests, Notifier notifier, AppProperties props, Clock clock,
-                       StorageService storage) {
+                       StorageService storage, TransactionTemplate tx) {
+        this.tx = tx;
         this.jdbc = jdbc;
         this.requests = requests;
         this.notifier = notifier;
@@ -96,7 +95,10 @@ public class ChatService {
     }
 
     private RequestRow participant(UUID requestId, UUID userId) {
-        RequestRow r = requests.find(requestId).orElseThrow(ApiException::notFound);
+        return participant(requests.find(requestId).orElseThrow(ApiException::notFound), userId);
+    }
+
+    private RequestRow participant(RequestRow r, UUID userId) {
         if (!userId.equals(r.requesterId()) && !userId.equals(r.agentId())) {
             throw ApiException.notFound();
         }
@@ -121,8 +123,15 @@ public class ChatService {
      */
     public List<Map<String, Object>> list(UUID requestId, UUID userId, UUID after, UUID before, boolean latest, int limit) {
         RequestRow r = participant(requestId, userId);
-        jdbc.sql("UPDATE chat_message SET read_at = now() WHERE request_id = :r AND sender_id <> :u AND read_at IS NULL")
-                .param("r", r.id()).param("u", userId).update();
+        // Probe the partial unread index. Empty refreshes never issue an UPDATE.
+        boolean unread = jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM chat_message
+                    WHERE request_id = :r AND sender_id <> :u AND read_at IS NULL)""")
+                .param("r", r.id()).param("u", userId).query(Boolean.class).single();
+        if (unread) {
+            jdbc.sql("UPDATE chat_message SET read_at = now() WHERE request_id = :r AND sender_id <> :u AND read_at IS NULL")
+                    .param("r", r.id()).param("u", userId).update();
+        }
         boolean backwards = after == null && (latest || before != null);
         List<Map<String, Object>> page = jdbc.sql("""
                 SELECT * FROM chat_message WHERE request_id = :r
@@ -166,15 +175,24 @@ public class ChatService {
         return message;
     }
 
-    /**
-     * Stores a chat photo and its message. The clientMsgId in the URL is the photo's id: a retry with the same id
-     * returns the message already stored instead of a second photo.
-     */
-    public Map<String, Object> sendImage(UUID requestId, UserRow sender, String clientMsgId, byte[] bytes) throws IOException {
-        RequestRow r = participant(requestId, sender.id());
-        if (clientMsgId == null || !IMAGE_ID.matcher(clientMsgId).matches()) {
-            throw ApiException.validation("The photo id must be 1 to 64 letters, digits, - or _");
-        }
+    public Map<String, Object> startImage(UUID requestId, UserRow sender, String clientId, String type) {
+        RequestRow request = participant(requestId, sender.id());
+        var target = new PhotoTransfer.Target(PhotoTransfer.Kind.CHAT, requestId, sender.id(), clientId);
+        var existing = checkImage(request, sender, clientId);
+        return existing == null ? storage.beginPhoto(target, type) : Map.of("existing", existing);
+    }
+
+    public Map<String, Object> finishImage(UUID requestId, UserRow sender, String clientId, PhotoTransfer.Finish finish)
+            throws IOException {
+        return saveImage(requestId, sender, clientId, finish, null);
+    }
+
+    public Map<String, Object> sendImage(UUID requestId, UserRow sender, String clientId, byte[] bytes) throws IOException {
+        return saveImage(requestId, sender, clientId, null, bytes);
+    }
+
+    /** A matching retry succeeds even when the original send filled the quota. */
+    private Map<String, Object> checkImage(RequestRow r, UserRow sender, String clientMsgId) {
         var existing = jdbc.sql("SELECT * FROM chat_message WHERE request_id = :r AND client_msg_id = :c")
                 .param("r", r.id()).param("c", clientMsgId).query(MESSAGE).optional();
         if (existing.isPresent()) {
@@ -187,45 +205,52 @@ public class ChatService {
         if (!storage.enabled()) {
             throw ApiException.unavailable("STORAGE_NOT_CONFIGURED", "Photo uploads are not configured on this server");
         }
-        if (bytes == null || bytes.length == 0) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "CHAT_IMAGE_INVALID", "Attach a JPEG or PNG photo");
-        }
-        if (bytes.length > MAX_IMAGE_BYTES) {
-            throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "CHAT_IMAGE_SIZE", "Photo must be at most 4 MB");
-        }
-        String type = ImageFiles.type(bytes);
-        if (type == null) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "CHAT_IMAGE_INVALID", "Only JPEG and PNG photos are accepted");
-        }
         Integer sent = jdbc.sql("SELECT count(*) FROM chat_message WHERE request_id = :r AND sender_id = :s AND image_key IS NOT NULL")
                 .param("r", r.id()).param("s", sender.id()).query(Integer.class).single();
         if (sent >= MAX_IMAGES_PER_SENDER) {
             throw ApiException.conflict("CHAT_IMAGE_LIMIT", "You can send up to " + MAX_IMAGES_PER_SENDER + " photos per delivery");
         }
 
-        // File first, then the row: a message never points at a missing file.
-        String key = "chats/" + r.id() + "/" + clientMsgId + ImageFiles.extension(type);
-        storage.put(key, bytes, type);
-        int inserted = jdbc.sql("""
-                INSERT INTO chat_message (id, request_id, sender_id, client_msg_id, body, masked, image_key, image_type,
-                                          image_expires_at)
-                VALUES (:id, :r, :s, :c, :b, false, :k, :t, :e) ON CONFLICT (request_id, client_msg_id) DO NOTHING""")
-                .param("id", Ids.newId()).param("r", r.id()).param("s", sender.id()).param("c", clientMsgId)
-                .param("b", PHOTO_BODY).param("k", key).param("t", type)
-                .param("e", java.sql.Timestamp.from(clock.instant().plus(IMAGE_TTL))).update();
-        Map<String, Object> message = jdbc.sql("SELECT * FROM chat_message WHERE request_id = :r AND client_msg_id = :c")
-                .param("r", r.id()).param("c", clientMsgId).query(MESSAGE).single();
-        if (inserted == 1) {
-            UUID recipient = sender.id().equals(r.requesterId()) ? r.agentId() : r.requesterId();
-            notifier.chatMessage(r, recipient, (UUID) message.get("id"), sender.firstName(), PHOTO_BODY);
-        } else if (!message.containsKey("image")) {
-            throw ApiException.conflict("CHAT_IMAGE_CONFLICT", "This photo id was already used for another message");
+        return null;
+    }
+
+    private Map<String, Object> saveImage(UUID requestId, UserRow sender, String clientId, PhotoTransfer.Finish finish,
+                                           byte[] bytes) throws IOException {
+        RequestRow request = participant(requestId, sender.id());
+        var target = new PhotoTransfer.Target(PhotoTransfer.Kind.CHAT, requestId, sender.id(), clientId);
+        var existing = checkImage(request, sender, clientId);
+        if (existing != null) return existing;
+
+        // Do the bucket I/O before taking the row lock. Recheck membership, state,
+        // uniqueness and the quota after the upload, in the message/outbox transaction.
+        var file = finish == null ? storage.storePhoto(target, bytes) : storage.finishPhoto(target, finish);
+        Map<String, Object> saved = null;
+        try {
+            saved = tx.execute(status -> {
+                RequestRow r = participant(requests.lock(requestId), sender.id());
+                if (checkImage(r, sender, clientId) != null) return null;
+                UUID id = Ids.newId();
+                int inserted = jdbc.sql("""
+                        INSERT INTO chat_message (id, request_id, sender_id, client_msg_id, body, masked, image_key,
+                                                  image_type, image_expires_at)
+                        VALUES (:id, :r, :s, :c, :b, false, :k, :t, :e)
+                        ON CONFLICT (request_id, client_msg_id) DO NOTHING""")
+                        .param("id", id).param("r", r.id()).param("s", sender.id()).param("c", clientId)
+                        .param("b", PHOTO_BODY).param("k", file.key()).param("t", file.contentType())
+                        .param("e", Db.ts(clock.instant().plus(IMAGE_TTL))).update();
+                if (inserted == 0) return null;
+                UUID recipient = sender.id().equals(r.requesterId()) ? r.agentId() : r.requesterId();
+                notifier.chatMessage(r, recipient, id, sender.firstName(), PHOTO_BODY);
+                return jdbc.sql("SELECT * FROM chat_message WHERE id = :id").param("id", id).query(MESSAGE).single();
+            });
+        } finally {
+            if (saved == null) storage.discard(file.key());
         }
-        return message;
+        return saved != null ? saved : checkImage(participant(requestId, sender.id()), sender, clientId);
     }
 
     /** The photo for the requester or the current agent; 410 once it has expired. */
-    public Image image(UUID requestId, UUID userId, String imageId) throws IOException {
+    public PhotoTransfer.Download image(UUID requestId, UUID userId, String imageId) {
         RequestRow r = participant(requestId, userId);
         record Row(String key, String type, Instant expiresAt) {
         }
@@ -238,9 +263,8 @@ public class ChatService {
         if (row.expiresAt() == null || !row.expiresAt().isAfter(clock.instant())) {
             throw new ApiException(HttpStatus.GONE, "CHAT_IMAGE_EXPIRED", "This photo has expired");
         }
-        byte[] bytes = storage.get(row.key())
+        return storage.download(row.key(), row.type(), row.expiresAt())
                 .orElseThrow(() -> new ApiException(HttpStatus.GONE, "CHAT_IMAGE_EXPIRED", "This photo has expired"));
-        return new Image(bytes, row.type());
     }
 
     // ------------------------------------------------------------------ retention (PLANS/09 §3)

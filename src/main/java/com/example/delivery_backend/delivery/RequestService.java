@@ -5,6 +5,7 @@ import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.CryptoService;
 import com.example.delivery_backend.common.Db;
 import com.example.delivery_backend.common.Ids;
+import com.example.delivery_backend.common.ReadResponse;
 import com.example.delivery_backend.me.UserRow;
 import com.example.delivery_backend.notification.Notifier;
 import com.example.delivery_backend.payment.MoneyService;
@@ -175,15 +176,88 @@ public class RequestService {
         return v;
     }
 
+    // A validator must select exactly the same rows, in the same order, as the response.
+    private static String listFilter(String role, String which) {
+        return ("agent".equalsIgnoreCase(role) ? "d.agent_id" : "d.requester_id") + " = :u AND d.status "
+                + ("past".equalsIgnoreCase(which) ? "IN" : "NOT IN") + " ('DELIVERED','CANCELLED','EXPIRED','REFUNDED')"
+                + " ORDER BY d.created_at DESC, d.id DESC LIMIT 50";
+    }
+
+    /**
+     * One query on a conditional hit, without decrypting private fields or building cards.
+     * Version orders the transitions. Also track profile and point edits (Postgres row
+     * revisions), attachment visibility, and the requester's live position and its age.
+     * The controller renders a miss in the same repeatable-read snapshot.
+     */
+    public String validator(UUID userId, UUID id, String role, String which, boolean uploadsEnabled) {
+        String filter = id == null ? listFilter(role, which)
+                : "d.id = :id AND (d.requester_id = :u OR d.agent_id = :u)";
+        String sql = """
+                SELECT d.version, jsonb_build_array(d.id, d.version, d.xmin::text, u.xmin::text,
+                       pickup.xmin::text, destination.xmin::text, a.rating_avg, a.deliveries_count,
+                       (%s) < now() - make_interval(secs => :ttl),
+                       CASE WHEN d.status IN ('ACCEPTED','AWAITING_TOPUP','PICKED_UP')
+                                 AND a.located_at >= d.accepted_at AND a.located_at > now() - interval '2 minutes'
+                            THEN jsonb_build_array(a.lat, a.lng, a.located_at, extract(epoch FROM now()-a.located_at)::int)
+                       END)::text AS revision
+                FROM delivery_request d
+                JOIN campus_location pickup ON pickup.id = d.pickup_location_id
+                JOIN campus_location destination ON destination.id = d.drop_location_id
+                LEFT JOIN app_user u ON u.id = CASE WHEN d.requester_id = :u THEN d.agent_id ELSE d.requester_id END
+                LEFT JOIN agent_profile a ON d.requester_id = :u AND a.user_id = d.agent_id
+                WHERE %s""".formatted(RequestRow.FINAL_AT_SQL, filter);
+        var query = jdbc.sql(sql).param("u", userId).param("ttl", RequestAttachmentService.RETENTION_AFTER_FINAL.toSeconds());
+        if (id != null) {
+            query = query.param("id", id);
+        }
+        record Revision(int version, String stamp) {
+        }
+        var rows = query.query((rs, n) -> new Revision(rs.getInt(1), rs.getString(2))).list();
+        if (id != null && rows.isEmpty()) {
+            throw ApiException.notFound();
+        }
+        String prefix = id == null ? "orders" : "order-v" + rows.getFirst().version();
+        return ReadResponse.tag(prefix, List.of(userId, filter, uploadsEnabled, rows.stream().map(Revision::stamp).toList()));
+    }
+
     public List<Map<String, Object>> list(UUID userId, String role, String which) {
         boolean asAgent = "agent".equalsIgnoreCase(role);
-        boolean past = "past".equalsIgnoreCase(which);
-        String sql = "SELECT * FROM delivery_request WHERE " + (asAgent ? "agent_id" : "requester_id") + " = :u AND status "
-                + (past ? "IN ('DELIVERED','CANCELLED','EXPIRED','REFUNDED')" : "NOT IN ('DELIVERED','CANCELLED','EXPIRED','REFUNDED')")
-                + " ORDER BY created_at DESC LIMIT 50";
+        String sql = "SELECT d.* FROM delivery_request d WHERE " + listFilter(role, which);
         return jdbc.sql(sql).param("u", userId).query(RequestRow.MAPPER).list().stream()
                 .map(r -> asAgent ? views.forAgent(r) : views.forRequester(r))
                 .toList();
+    }
+
+    /** The Home activity rows and rating reminder, without hydrating two complete order histories. */
+    public List<Map<String, Object>> recentActivity(UUID user) {
+        return jdbc.sql("""
+                SELECT d.id, d.agent_id, d.agent_share_paise, d.delivered_at, d.created_at, d.total_paise, d.topup_paise, d.topup_paid,
+                       p.name AS pickup, dest.name AS destination
+                FROM delivery_request d
+                JOIN campus_location p ON p.id = d.pickup_location_id
+                JOIN campus_location dest ON dest.id = d.drop_location_id
+                WHERE (d.requester_id = :user OR d.agent_id = :user) AND d.status = 'DELIVERED'
+                ORDER BY coalesce(d.delivered_at, d.created_at) DESC, d.id DESC LIMIT 50""")
+                .param("user", user)
+                .query((rs, n) -> {
+                    UUID id = Db.uuid(rs, "id");
+                    boolean agent = user.equals(Db.uuid(rs, "agent_id"));
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("id", id);
+                    item.put("shortId", Ids.shortId(id));
+                    item.put("status", "DELIVERED");
+                    item.put("pickupLocation", rs.getString("pickup"));
+                    item.put("dropLocation", rs.getString("destination"));
+                    item.put("dateTimeIso", rs.getTimestamp("delivered_at") == null
+                            ? Db.instant(rs, "created_at") : Db.instant(rs, "delivered_at"));
+                    boolean topup = !agent && rs.getBoolean("topup_paid");
+                    item.put("topupPaid", topup);
+                    item.put("amountPaidPaise", agent ? 0L : rs.getLong("total_paise") + (topup ? rs.getLong("topup_paise") : 0));
+                    if (agent) {
+                        item.put("earnedPaise", rs.getLong("agent_share_paise"));
+                    }
+                    return item;
+                }).list();
     }
 
     // ------------------------------------------------------------------ cancel (PLANS/05 §1.1, FR-R6)

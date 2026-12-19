@@ -37,6 +37,8 @@ class ChatNotificationTest {
 
     @Test
     void pushesEachNewChatMessageOnlyToTheOtherParticipant() {
+        // Other integration tests can leave committed work. This transaction rolls back.
+        jdbc.sql("UPDATE outbox_event SET processed_at = now() WHERE processed_at IS NULL").update();
         UserRow requester = createUser("Asha", "ios");
         UserRow agent = createUser("Ravi", "android");
         UUID delivery = UUID.randomUUID();

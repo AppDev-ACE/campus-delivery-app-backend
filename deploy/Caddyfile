@@ -1,0 +1,15 @@
+# Set API_HOST to the existing public API hostname and keep the same TLS setup.
+{$API_HOST:163-61-38-144.sslip.io} {
+	encode zstd gzip {
+		match {
+			header Content-Type application/json*
+			header Content-Type application/problem+json*
+		}
+	}
+
+	# Do not buffer, compress or cache event streams.
+	reverse_proxy /v1/events 127.0.0.1:8081 {
+		flush_interval -1
+	}
+	reverse_proxy 127.0.0.1:8081
+}

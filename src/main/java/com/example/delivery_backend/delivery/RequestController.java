@@ -1,6 +1,7 @@
 package com.example.delivery_backend.delivery;
 
 import com.example.delivery_backend.common.ApiException;
+import com.example.delivery_backend.common.ReadResponse;
 import com.example.delivery_backend.common.V1Api;
 import com.example.delivery_backend.security.AuthPrincipal;
 import com.example.delivery_backend.storage.StorageService;
@@ -17,6 +18,10 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -104,15 +109,21 @@ public class RequestController {
     }
 
     @GetMapping("/v1/requests")
-    public Map<String, Object> list(AuthPrincipal principal,
-                                    @RequestParam(defaultValue = "requester") String role,
-                                    @RequestParam(defaultValue = "active") String status) {
-        return Map.of("items", requests.list(principal.userId(), role, status));
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ResponseEntity<Map<String, Object>> list(AuthPrincipal principal, WebRequest web,
+                                                     @RequestParam(defaultValue = "requester") String role,
+                                                     @RequestParam(defaultValue = "active") String status) {
+        UUID user = principal.userId();
+        String tag = requests.validator(user, null, role, status, storage.enabled());
+        return ReadResponse.conditional(web, tag, () -> Map.of("items", requests.list(user, role, status)));
     }
 
     @GetMapping("/v1/requests/{id}")
-    public Map<String, Object> get(AuthPrincipal principal, @PathVariable UUID id) {
-        return requests.detail(id, principal.userId());
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ResponseEntity<Map<String, Object>> get(AuthPrincipal principal, @PathVariable UUID id, WebRequest web) {
+        UUID user = principal.userId();
+        String tag = requests.validator(user, id, null, null, storage.enabled());
+        return ReadResponse.conditional(web, tag, () -> requests.detail(id, user));
     }
 
     @GetMapping("/v1/requests/{id}/cancel-preview")

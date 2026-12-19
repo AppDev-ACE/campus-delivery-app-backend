@@ -40,6 +40,24 @@ public class OutboxDispatcher {
         this.tx = tx;
     }
 
+    /**
+     * One atomic statement publishes a bounded batch on commit. Never wait for FCM,
+     * mail or the payment gateway before telling the foreground app to refresh.
+     */
+    public int dispatchRealtimeBatch() {
+        return jdbc.sql("""
+                WITH due AS (
+                    SELECT id FROM outbox_event
+                    WHERE type = 'REALTIME' AND processed_at IS NULL AND NOT dead AND available_at <= now()
+                    ORDER BY created_at, id LIMIT 200 FOR UPDATE SKIP LOCKED
+                ), sent AS (
+                    UPDATE outbox_event e SET processed_at = now(), attempts = attempts + 1
+                    FROM due WHERE e.id = due.id
+                    RETURNING pg_notify('uniearn_events', e.payload::text)
+                )
+                SELECT count(*) FROM sent""").query(Integer.class).single();
+    }
+
     /** Dispatches up to one batch. Returns how many events were handled. */
     public int dispatchBatch() {
         int handled = 0;
@@ -47,7 +65,7 @@ public class OutboxDispatcher {
             Boolean any = tx.execute(s -> {
                 Event e = jdbc.sql("""
                         SELECT id, type, payload::text, attempts, created_at FROM outbox_event
-                        WHERE processed_at IS NULL AND NOT dead AND available_at <= now()
+                        WHERE type <> 'REALTIME' AND processed_at IS NULL AND NOT dead AND available_at <= now()
                         ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED""")
                         .query((rs, n) -> new Event(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                                 rs.getInt(4), Db.instant(rs, "created_at")))

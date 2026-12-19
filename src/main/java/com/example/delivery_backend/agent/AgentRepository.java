@@ -24,8 +24,18 @@ public class AgentRepository {
     }
 
     public void saveLocation(UUID userId, double lat, double lng) {
-        jdbc.sql("UPDATE agent_profile SET lat = :lat, lng = :lng, located_at = now() WHERE user_id = :u")
-                .param("lat", lat).param("lng", lng).param("u", userId).update();
+        // Location is ephemeral. Wake only the current requester, without storing a
+        // second location history or sending coordinates over the event stream.
+        jdbc.sql("""
+                WITH moved AS (
+                    UPDATE agent_profile SET lat = :lat, lng = :lng, located_at = now()
+                    WHERE user_id = :u RETURNING user_id
+                )
+                SELECT pg_notify('uniearn_events', json_build_object('kind', 'order.updated',
+                       'id', d.id, 'version', d.version, 'requesterId', d.requester_id, 'locationOnly', true)::text)
+                FROM delivery_request d JOIN moved m ON m.user_id = d.agent_id
+                WHERE d.status IN ('ACCEPTED','AWAITING_TOPUP','PICKED_UP')""")
+                .param("lat", lat).param("lng", lng).param("u", userId).query().listOfRows();
     }
 
     /** The reported position, if it arrived after {@code since} and is under two minutes old. */

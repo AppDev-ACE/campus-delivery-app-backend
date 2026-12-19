@@ -1,7 +1,10 @@
 package com.example.delivery_backend.college;
 
 import com.example.delivery_backend.common.AppProperties;
+import com.example.delivery_backend.common.ReadResponse;
 import com.example.delivery_backend.common.V1Api;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.example.delivery_backend.pricing.Category;
 import com.example.delivery_backend.pricing.QuoteService;
 import com.example.delivery_backend.pricing.SizeClass;
@@ -9,7 +12,9 @@ import com.example.delivery_backend.security.AuthPrincipal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,6 +35,12 @@ public class CampusController {
                                @NotNull SizeClass sizeClass, Long itemEstimatePaise, @Valid Coordinates dropCoordinates) {
     }
 
+    private static final Duration TTL = Duration.ofMinutes(10);
+    private final Cache<UUID, ResponseEntity<Map<String, Object>>> locations = Caffeine.newBuilder()
+            .maximumSize(128).expireAfterWrite(TTL).build();
+    private final Cache<String, ResponseEntity<Map<String, Object>>> config = Caffeine.newBuilder()
+            .maximumSize(1).expireAfterWrite(TTL).build();
+
     private final CampusService campus;
     private final QuoteService quotes;
     private final AppProperties props;
@@ -43,10 +54,19 @@ public class CampusController {
         this.storage = storage;
     }
 
-    /** Campus points grouped by zone. Small and cacheable (ETag is added by the shallow ETag filter). */
+    @TransactionalEventListener(fallbackExecution = true)
+    public void evict(CampusService.LocationsChanged event) {
+        locations.invalidate(event.collegeId());
+    }
+
+    /** Cache the complete response per campus. Spring handles If-None-Match on the returned entity. */
     @GetMapping("/v1/campus/locations")
     public ResponseEntity<Map<String, Object>> locations(AuthPrincipal principal) {
-        List<Location> all = campus.locations(principal.collegeId(), true);
+        return locations.get(principal.collegeId(), this::locationResponse);
+    }
+
+    private ResponseEntity<Map<String, Object>> locationResponse(UUID collegeId) {
+        List<Location> all = campus.locations(collegeId, true);
         Map<String, List<Map<String, Object>>> zones = all.stream().collect(Collectors.groupingBy(Location::zone,
                 LinkedHashMap::new, Collectors.mapping(l -> {
                     Map<String, Object> m = new LinkedHashMap<>();
@@ -61,9 +81,9 @@ public class CampusController {
                 }, Collectors.toList())));
         List<Map<String, Object>> grouped = zones.entrySet().stream()
                 .map(e -> Map.<String, Object>of("zone", e.getKey(), "locations", e.getValue())).toList();
-        return ResponseEntity.ok().cacheControl(CacheControl.maxAge(Duration.ofMinutes(5)).cachePrivate())
-                // requestAttachmentsEnabled: the request form offers "Attach bill or receipt" only when true.
-                .body(Map.of("zones", grouped, "requestAttachmentsEnabled", storage.enabled()));
+        Map<String, Object> body = Map.of("zones", grouped, "requestAttachmentsEnabled", storage.enabled());
+        return ResponseEntity.ok().cacheControl(CacheControl.maxAge(TTL).cachePrivate())
+                .varyBy(HttpHeaders.AUTHORIZATION).eTag(ReadResponse.tag("campus-" + collegeId, body)).body(body);
     }
 
     @PostMapping("/v1/quotes")
@@ -91,7 +111,11 @@ public class CampusController {
 
     /** Public: the app checks this at launch and blocks if it is older than minSupportedVersion. */
     @GetMapping("/v1/config/app")
-    public Map<String, Object> appConfig() {
-        return Map.of("minSupportedVersion", props.minSupportedVersion());
+    public ResponseEntity<Map<String, Object>> appConfig() {
+        return config.get("app", key -> {
+            Map<String, Object> body = Map.of("minSupportedVersion", props.minSupportedVersion());
+            return ResponseEntity.ok().cacheControl(CacheControl.maxAge(TTL).cachePublic())
+                    .eTag(ReadResponse.tag(key, body)).body(body);
+        });
     }
 }
