@@ -47,14 +47,19 @@ public class ProblemAdvice {
     }
 
     @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
-    public ResponseEntity<Map<String, Object>> tooLarge(Exception ex) {
-        return problem(413, "CHAT_IMAGE_SIZE", "Photo must be at most 4 MB");
+    public ResponseEntity<Map<String, Object>> tooLarge(Exception ex, jakarta.servlet.http.HttpServletRequest request) {
+        return problem(413, attachment(request) ? "ATTACHMENT_SIZE" : "CHAT_IMAGE_SIZE", "Photo must be at most 4 MB");
+    }
+
+    private static boolean attachment(jakarta.servlet.http.HttpServletRequest request) {
+        return request.getRequestURI().contains("/attachments/");
     }
 
     @ExceptionHandler({org.springframework.web.multipart.support.MissingServletRequestPartException.class,
             org.springframework.web.multipart.MultipartException.class})
-    public ResponseEntity<Map<String, Object>> badPart(Exception ex) {
-        return problem(400, "CHAT_IMAGE_INVALID", "Attach a JPEG or PNG photo in the \"photo\" field");
+    public ResponseEntity<Map<String, Object>> badPart(Exception ex, jakarta.servlet.http.HttpServletRequest request) {
+        return problem(400, attachment(request) ? "ATTACHMENT_INVALID" : "CHAT_IMAGE_INVALID",
+                "Attach a JPEG or PNG photo in the \"photo\" field");
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)

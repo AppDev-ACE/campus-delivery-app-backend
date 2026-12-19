@@ -4,6 +4,7 @@ import com.example.delivery_backend.common.ApiException;
 import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.Db;
 import com.example.delivery_backend.common.Ids;
+import com.example.delivery_backend.common.ImageFiles;
 import com.example.delivery_backend.delivery.RequestRepository;
 import com.example.delivery_backend.delivery.RequestRow;
 import com.example.delivery_backend.me.UserRow;
@@ -35,7 +36,7 @@ import java.util.regex.Pattern;
 @Service
 public class ChatService {
 
-    public static final long MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+    public static final long MAX_IMAGE_BYTES = ImageFiles.MAX_BYTES;
     static final int MAX_IMAGES_PER_SENDER = 20;
     static final Duration IMAGE_TTL = Duration.ofDays(7);
     private static final Pattern IMAGE_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
@@ -162,7 +163,7 @@ public class ChatService {
         if (bytes.length > MAX_IMAGE_BYTES) {
             throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "CHAT_IMAGE_SIZE", "Photo must be at most 4 MB");
         }
-        String type = imageType(bytes);
+        String type = ImageFiles.type(bytes);
         if (type == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "CHAT_IMAGE_INVALID", "Only JPEG and PNG photos are accepted");
         }
@@ -173,7 +174,7 @@ public class ChatService {
         }
 
         // File first, then the row: a message never points at a missing file.
-        String key = "chats/" + r.id() + "/" + clientMsgId + ("image/png".equals(type) ? ".png" : ".jpg");
+        String key = "chats/" + r.id() + "/" + clientMsgId + ImageFiles.extension(type);
         storage.put(key, bytes, type);
         int inserted = jdbc.sql("""
                 INSERT INTO chat_message (id, request_id, sender_id, client_msg_id, body, masked, image_key, image_type,
@@ -210,16 +211,5 @@ public class ChatService {
         byte[] bytes = storage.get(row.key())
                 .orElseThrow(() -> new ApiException(HttpStatus.GONE, "CHAT_IMAGE_EXPIRED", "This photo has expired"));
         return new Image(bytes, row.type());
-    }
-
-    static String imageType(byte[] b) {
-        if (b.length >= 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) {
-            return "image/jpeg";
-        }
-        byte[] png = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
-        if (b.length >= png.length && java.util.Arrays.equals(java.util.Arrays.copyOf(b, png.length), png)) {
-            return "image/png";
-        }
-        return null;
     }
 }

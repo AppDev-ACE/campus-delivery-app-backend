@@ -29,12 +29,15 @@ public class RequestViews {
     private final UserRepository users;
     private final AgentRepository agents;
     private final CryptoService crypto;
+    private final RequestAttachmentService attachments;
 
-    public RequestViews(CampusService campus, UserRepository users, AgentRepository agents, CryptoService crypto) {
+    public RequestViews(CampusService campus, UserRepository users, AgentRepository agents, CryptoService crypto,
+                        RequestAttachmentService attachments) {
         this.campus = campus;
         this.users = users;
         this.agents = agents;
         this.crypto = crypto;
+        this.attachments = attachments;
     }
 
     public Map<String, Object> forRequester(RequestRow r) {
@@ -53,6 +56,9 @@ public class RequestViews {
                 "cancelFeePaise", r.cancelFeePaise()));
         v.put("actualBillPaise", r.actualBillPaise());
         v.put("hasBillPhoto", r.billPhotoKey() != null);
+        var photos = attachments.views(r);
+        v.put("attachments", photos);
+        v.put("canAddAttachment", attachments.canAdd(r, attachments.count(r.id())));
         v.put("otpAvailable", r.otpCipher() != null && Set.of("ACCEPTED", "AWAITING_TOPUP", "PICKED_UP").contains(r.status()));
         if (r.agentId() != null) {
             v.put("agent", agentCard(r.agentId()));
@@ -76,6 +82,7 @@ public class RequestViews {
         v.put("description", r.description());
         v.put("parcel", parcel(r));
         v.put("requesterFirstName", users.byId(r.requesterId()).map(UserRow::firstName).orElse("Student"));
+        v.put("attachments", attachments.views(r));
         boolean afterPickup = Set.of("PICKED_UP", "DELIVERED", "DISPUTED").contains(r.status());
         v.put("dropDetail", afterPickup ? crypto.decrypt(r.dropDetailEncrypted()) : null);
         // Only if the requester chose to share it for this order, and only while it is being delivered.
@@ -111,6 +118,8 @@ public class RequestViews {
         }
         v.put("distanceM", r.distanceM());
         v.put("earnPaise", r.agentSharePaise());
+        // Only that photos exist: receipts carry personal details, so the photos open after accepting.
+        v.put("hasAttachments", attachments.count(r.id()) > 0);
         v.put("ageSeconds", r.openSince() == null ? 0 : Duration.between(r.openSince(), now).toSeconds());
         return v;
     }

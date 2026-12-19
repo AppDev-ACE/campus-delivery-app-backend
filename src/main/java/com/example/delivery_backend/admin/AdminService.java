@@ -252,6 +252,8 @@ public class AdminService {
         v.put("agent", r.agentId() == null ? null : person(r.agentId()));
         v.put("timeline", jdbc.sql("SELECT from_status, to_status, actor_role, reason, created_at FROM status_event "
                 + "WHERE request_id = :r ORDER BY created_at").param("r", requestId).query().listOfRows());
+        v.put("attachments", jdbc.sql("SELECT id, object_key, content_type, size_bytes, created_at FROM request_attachment "
+                + "WHERE request_id = :r ORDER BY created_at").param("r", requestId).query().listOfRows());
         v.put("chat", jdbc.sql("SELECT sender_id, body, masked, created_at FROM chat_message WHERE request_id = :r ORDER BY id")
                 .param("r", requestId).query().listOfRows());
         v.put("issues", jdbc.sql("""

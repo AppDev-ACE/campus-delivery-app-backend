@@ -777,6 +777,37 @@ Errors: `503 STORAGE_NOT_CONFIGURED`.
 
 Compress the photo on the device before upload. Then call `POST /v1/requests/{id}/pickup` with the `key`.
 
+### Bill and receipt photos (requester attachments)
+
+The requester can attach up to **3** photos to a delivery (a shop bill, an order receipt) to help the agent.
+Order of calls in the app: `POST /v1/requests` → upload each photo → payment. Photos can also be added later
+from the order screen until pickup.
+
+`GET /v1/campus/locations` includes `"requestAttachmentsEnabled": true|false`; offer photos only when `true`.
+Request views add:
+- requester: `attachments: [{id, contentType, createdAt}]` and `canAddAttachment` (show the add button only then);
+- assigned agent: `attachments` (same shape);
+- open-request feed card: only `hasAttachments` (receipts carry names, phone numbers and order ids, so the photos
+  open after accepting).
+
+#### `PUT /v1/requests/{id}/attachments/{clientId}`
+`multipart/form-data` with one part named **`photo`**: JPEG or PNG, **≤ 4 MB** (checked by its bytes).
+Requester only, while the status is `PAYMENT_PENDING`, `OPEN`, `ACCEPTED` or `AWAITING_TOPUP`.
+`clientId` (1–64 letters, digits, `-`, `_`; a UUID is fine) makes retries safe: the same id returns the photo already
+stored. Rate limit 10 per minute. Files go to object storage under `requests/<requestId>/`.
+
+Response `200`: `{ "id": "uuid", "contentType": "image/jpeg", "createdAt": "..." }`.
+Errors: `400 ATTACHMENT_INVALID`, `413 ATTACHMENT_SIZE`, `409 ATTACHMENT_LIMIT`, `409 ATTACHMENT_LOCKED` (after
+pickup), `404 NOT_FOUND` (not your request), `503 STORAGE_NOT_CONFIGURED`.
+
+#### `GET /v1/requests/{id}/attachments/{attachmentId}`
+For the requester and the current agent (a re-assigned agent loses access). Response `200`: the image bytes,
+`Cache-Control: no-store, private`. Errors: `404 NOT_FOUND`, `410 ATTACHMENT_EXPIRED` (30 days after the delivery ends).
+
+**Bucket clean-up:** add a B2 lifecycle rule for the prefix `requests/` that deletes files well after the 30-day
+window, e.g. hide after 60 days, delete 1 day after hiding (this also removes photos of orders that were never paid).
+Admins see each request's attachment rows (`attachments`) in `GET /v1/admin/requests/{id}`.
+
 ---
 
 ## 12. Chat

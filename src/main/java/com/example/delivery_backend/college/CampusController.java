@@ -33,11 +33,14 @@ public class CampusController {
     private final CampusService campus;
     private final QuoteService quotes;
     private final AppProperties props;
+    private final com.example.delivery_backend.storage.StorageService storage;
 
-    public CampusController(CampusService campus, QuoteService quotes, AppProperties props) {
+    public CampusController(CampusService campus, QuoteService quotes, AppProperties props,
+                            com.example.delivery_backend.storage.StorageService storage) {
         this.campus = campus;
         this.quotes = quotes;
         this.props = props;
+        this.storage = storage;
     }
 
     /** Campus points grouped by zone. Small and cacheable (ETag is added by the shallow ETag filter). */
@@ -59,7 +62,8 @@ public class CampusController {
         List<Map<String, Object>> grouped = zones.entrySet().stream()
                 .map(e -> Map.<String, Object>of("zone", e.getKey(), "locations", e.getValue())).toList();
         return ResponseEntity.ok().cacheControl(CacheControl.maxAge(Duration.ofMinutes(5)).cachePrivate())
-                .body(Map.of("zones", grouped));
+                // requestAttachmentsEnabled: the request form offers "Attach bill or receipt" only when true.
+                .body(Map.of("zones", grouped, "requestAttachmentsEnabled", storage.enabled()));
     }
 
     @PostMapping("/v1/quotes")
