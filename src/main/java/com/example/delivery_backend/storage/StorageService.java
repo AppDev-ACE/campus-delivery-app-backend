@@ -36,7 +36,9 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -311,15 +313,6 @@ public class StorageService {
         return Files.newInputStream(localPath(key));
     }
 
-    public void deletePrintPdf(String key) throws IOException {
-        if (s3()) {
-            s3.deleteObject(r -> r.bucket(bucket).key(key)
-                    .overrideConfiguration(c -> c.apiCallTimeout(PRINT_STORAGE_TIMEOUT)));
-            return;
-        }
-        delete(key);
-    }
-
     public void put(String key, byte[] bytes, String contentType) throws IOException {
         if (key.contains("..")) {
             throw ApiException.validation("Bad key");
@@ -350,14 +343,17 @@ public class StorageService {
         return Files.exists(file) ? Optional.of(Files.readAllBytes(file)) : Optional.empty();
     }
 
-    /** Deletes a stored file; a file that is already gone counts as deleted (retention jobs retry safely). */
+    /**
+     * Deletes a stored file for good; a file that is already gone counts as deleted (retention jobs retry safely).
+     * On a versioned bucket such as B2 a plain delete only hides the file and it stays billed, so every version goes.
+     */
     public void delete(String key) throws IOException {
         if (key == null || key.contains("..")) {
             return;
         }
         if (s3()) {
             try {
-                s3.deleteObject(r -> r.bucket(bucket).key(key));
+                deleteEveryVersion(key);
             } catch (NoSuchKeyException e) {
                 // already gone
             } catch (S3Exception e) {
@@ -369,6 +365,30 @@ public class StorageService {
         }
         if (local()) {
             Files.deleteIfExists(localPath(key));
+        }
+    }
+
+    private void deleteEveryVersion(String key) {
+        List<String> versions = new ArrayList<>();
+        try {
+            s3.listObjectVersionsPaginator(r -> r.bucket(bucket).prefix(key)
+                    .overrideConfiguration(c -> c.apiCallTimeout(PRINT_STORAGE_TIMEOUT))).forEach(page -> {
+                page.versions().stream().filter(v -> key.equals(v.key())).forEach(v -> versions.add(v.versionId()));
+                page.deleteMarkers().stream().filter(v -> key.equals(v.key())).forEach(v -> versions.add(v.versionId()));
+            });
+        } catch (S3Exception e) {
+            if (e.statusCode() != 403 && e.statusCode() != 405 && e.statusCode() != 501) {
+                throw e;
+            }
+            // The store has no versions API, or the key may not list: the bucket's lifecycle rules finish the job.
+            log.warn("Could not list file versions ({}); deleting the current one only", e.statusCode());
+            s3.deleteObject(r -> r.bucket(bucket).key(key)
+                    .overrideConfiguration(c -> c.apiCallTimeout(PRINT_STORAGE_TIMEOUT)));
+            return;
+        }
+        for (String version : versions) {
+            s3.deleteObject(r -> r.bucket(bucket).key(key).versionId(version)
+                    .overrideConfiguration(c -> c.apiCallTimeout(PRINT_STORAGE_TIMEOUT)));
         }
     }
 

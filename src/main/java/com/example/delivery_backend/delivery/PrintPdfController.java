@@ -10,6 +10,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -40,10 +41,17 @@ public class PrintPdfController {
         pdfs.upload(principal.requireUser().id(), id, name, request.getContentLengthLong(), request.getInputStream());
     }
 
-    @GetMapping("/v1/requests/{id}/print-pdf")
-    public ResponseEntity<InputStreamResource> download(AuthPrincipal principal, @PathVariable UUID id) throws IOException {
+    @DeleteMapping("/v1/print-uploads/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void discard(AuthPrincipal principal, @PathVariable UUID id) {
+        pdfs.discard(principal.requireUser().id(), id);
+    }
+
+    @GetMapping("/v1/requests/{id}/print-pdfs/{fileId}")
+    public ResponseEntity<InputStreamResource> download(AuthPrincipal principal, @PathVariable UUID id,
+                                                        @PathVariable UUID fileId) throws IOException {
         UUID user = principal.requireUser().id();
-        var pdf = pdfs.forDownload(requests.visible(id, user), user);
+        var pdf = pdfs.forDownload(requests.visible(id, user), user, fileId);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore().cachePrivate())
                 .contentType(MediaType.APPLICATION_PDF).contentLength(pdf.size())
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

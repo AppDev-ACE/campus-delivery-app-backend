@@ -1,5 +1,6 @@
 package com.example.delivery_backend.college;
 
+import com.example.delivery_backend.delivery.PrintPdfService;
 import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.ReadResponse;
 import com.example.delivery_backend.common.V1Api;
@@ -81,8 +82,14 @@ public class CampusController {
                 }, Collectors.toList())));
         List<Map<String, Object>> grouped = zones.entrySet().stream()
                 .map(e -> Map.<String, Object>of("zone", e.getKey(), "locations", e.getValue())).toList();
-        Map<String, Object> body = Map.of("zones", grouped, "requestAttachmentsEnabled", storage.enabled(),
-                "printPdfEnabled", storage.enabled());
+        // printPdfMaxFiles is absent when PDFs can't be taken; apps read the limits from here.
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("zones", grouped);
+        body.put("requestAttachmentsEnabled", storage.enabled());
+        if (storage.enabled()) {
+            body.put("printPdfMaxFiles", PrintPdfService.MAX_FILES);
+            body.put("printPdfMaxTotalBytes", PrintPdfService.MAX_TOTAL_BYTES);
+        }
         return ResponseEntity.ok().cacheControl(CacheControl.maxAge(TTL).cachePrivate())
                 .varyBy(HttpHeaders.AUTHORIZATION).eTag(ReadResponse.tag("campus-" + collegeId, body)).body(body);
     }

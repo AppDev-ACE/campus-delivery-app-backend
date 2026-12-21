@@ -128,6 +128,18 @@ class DirectPhotoTest {
             String path = request.getRequestURI().getPath();
             var headers = request.getResponseHeaders();
             byte[] data = files.get(path);
+            String query = String.valueOf(request.getRequestURI().getQuery());
+            if ("GET".equals(request.getRequestMethod()) && query.contains("versions")) {
+                String prefix = path.replaceFirst("/$", "") + "/" + query.replaceFirst(".*prefix=([^&]*).*", "$1");
+                String found = files.containsKey(prefix) ? "<Version><Key>"
+                        + prefix.substring(prefix.indexOf('/', 1) + 1) + "</Key><VersionId>v1</VersionId></Version>" : "";
+                byte[] xml = ("<ListVersionsResult><IsTruncated>false</IsTruncated>" + found + "</ListVersionsResult>")
+                        .getBytes(StandardCharsets.UTF_8);
+                headers.set("Content-Type", "application/xml");
+                request.sendResponseHeaders(200, xml.length);
+                request.getResponseBody().write(xml);
+                return;
+            }
             switch (request.getRequestMethod()) {
                 case "PUT" -> {
                     String source = request.getRequestHeaders().getFirst("x-amz-copy-source");
@@ -165,7 +177,8 @@ class DirectPhotoTest {
                     request.getResponseBody().write(data);
                 }
                 case "DELETE" -> {
-                    files.remove(path);
+                    // Like B2: only a delete that names the version frees the file.
+                    if (query.contains("versionId=v1")) files.remove(path);
                     request.sendResponseHeaders(204, -1);
                 }
                 default -> request.sendResponseHeaders(405, -1);

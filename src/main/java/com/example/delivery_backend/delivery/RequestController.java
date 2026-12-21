@@ -53,7 +53,7 @@ public class RequestController {
                                 @Valid ParcelInput parcel,
                                 @Size(max = 120) String dropDetail,
                                 Boolean sharePhone,
-                                UUID printPdfId) {
+                                @Size(max = PrintPdfService.MAX_FILES) List<UUID> printPdfIds) {
     }
 
     public record CancelBody(@Size(max = 200) String reason) {
@@ -106,7 +106,7 @@ public class RequestController {
                 : new RequestService.Parcel(body.parcel().courier(), body.parcel().nameOnLabel(), body.parcel().trackingLast4());
         return requests.create(principal.requireUser(), new RequestService.CreateCommand(body.quoteId(), body.title(),
                 body.description(), body.quantity(), body.notes(), body.deliverBy(), parcel, body.dropDetail(),
-                Boolean.TRUE.equals(body.sharePhone()), body.printPdfId()));
+                Boolean.TRUE.equals(body.sharePhone()), body.printPdfIds()));
     }
 
     @GetMapping("/v1/requests")

@@ -27,7 +27,8 @@ final class PrintPdf {
     private PrintPdf() {
     }
 
-    static void validate(byte[] bytes) {
+    /** Returns the page count. */
+    static int validate(byte[] bytes) {
         if (bytes.length < 8 || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D'
                 || bytes[3] != 'F' || bytes[4] != '-') {
             throw invalid();
@@ -54,6 +55,7 @@ final class PrintPdf {
                     default -> { }
                 }
             }
+            return pages;
         } catch (IOException | IllegalArgumentException | StackOverflowError e) {
             throw invalid();
         }

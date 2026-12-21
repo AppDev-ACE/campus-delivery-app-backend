@@ -139,6 +139,12 @@ public class LifecycleJobs {
         guarded("chat-retention", chat::purgeOldMessages);
         guarded("attachment-retention", attachments::purgeExpired);
         guarded("bill-photo-retention", attachments::purgeBillPhotos);
+    }
+
+    // Print files are private and large, so they go within minutes, not with the hourly cleanup.
+    @Scheduled(fixedDelay = 300_000, initialDelay = 90_000)
+    @SchedulerLock(name = "print-pdf-retention", lockAtLeastFor = "4m", lockAtMostFor = "30m")
+    public void purgePrintPdfs() {
         guarded("print-pdf-retention", printPdfs::purgeExpired);
     }
 

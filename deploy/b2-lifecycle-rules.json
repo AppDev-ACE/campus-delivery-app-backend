@@ -1,0 +1,7 @@
+[
+  {"fileNamePrefix": "print-pdfs/", "daysFromUploadingToHiding": 7, "daysFromHidingToDeleting": 1},
+  {"fileNamePrefix": "pending/", "daysFromUploadingToHiding": 1, "daysFromHidingToDeleting": 1},
+  {"fileNamePrefix": "chats/", "daysFromUploadingToHiding": 30, "daysFromHidingToDeleting": 1},
+  {"fileNamePrefix": "requests/", "daysFromUploadingToHiding": null, "daysFromHidingToDeleting": 1},
+  {"fileNamePrefix": "bills/", "daysFromUploadingToHiding": 200, "daysFromHidingToDeleting": 1}
+]

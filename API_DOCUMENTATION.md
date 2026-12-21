@@ -910,11 +910,10 @@ Chat messages themselves are deleted 180 days after they were sent (`RETENTION_C
 the delivery is finished and no issue report on it is open.
 
 **B2 bucket settings for retention:**
-- B2 keeps old versions: a delete through the S3 API only *hides* the file. Set the bucket's lifecycle to
-  **"Keep only the last version"** (hidden files are removed a day later) so the server's deletes free the space.
-- The application key needs the `deleteFiles` capability, or every delete fails (the job logs a warning and retries).
-- Bill photos uploaded but never used at `/pickup`, or dropped when a request reopens, aren't tracked in the
-  database: add a custom lifecycle rule for the prefix `bills/` (e.g. hide after 200 days, delete 1 day after hiding).
+- The server deletes every version of a file, so its deletes free the space. The application key needs the
+  `listFiles` and `deleteFiles` capabilities.
+- Set the lifecycle rules in `deploy/b2-lifecycle-rules.json` as a safety net, including for files no database row
+  tracks. See `PLANS/18-print-files.md`, section 4.
 
 ---
 
@@ -1074,11 +1073,16 @@ assigned agent's view of the request carries `requesterPhone` while its status i
 
 ## Xerox / Print PDFs
 
-The requester can attach one optional PDF (up to 10 MiB and 999 pages) to an Essentials print request. The client falls back to file handoff instructions when the user skips the PDF. The capability flag `printPdfEnabled` in `GET /v1/campus/locations` lets the app roll out independently of the API.
+A print order can carry up to 5 PDFs, 10 MiB in total. Design, expiry and bucket setup: `PLANS/18-print-files.md`.
+`GET /v1/campus/locations` returns `printPdfMaxFiles` and `printPdfMaxTotalBytes` when uploads are available.
 
-1. `PUT /v1/print-uploads/{uploadId}` accepts raw `application/pdf` using a UUID scoped to the authenticated requester. Optional `X-File-Name` contains a percent-encoded filename. The server returns `204` once the private object is ready. A retry uses the same UUID for the same file. The server bounds input size and concurrent parsing, validates PDF structure, and rejects encrypted documents and common forms of active or embedded content.
-2. `POST /v1/requests` accepts optional `printPdfId`. It checks ownership and expiry and attaches the ready upload in the same PostgreSQL transaction that creates the request and its payment record. A file can be claimed once. An unclaimed upload expires after one hour. Existing create idempotency handles a lost response after checkout creation.
-3. `GET /v1/requests/{id}` returns `printPdf: {fileName, sizeBytes}` only to authorized participants while the file is available. The open feed and request lists omit file metadata. `GET /v1/requests/{id}/print-pdf` rechecks authorization and streams the file with private, no-store caching and an attachment disposition. The requester sees it before and during delivery. Only the currently assigned agent can see it after accepting and while the delivery is in progress.
-4. The retention job removes unclaimed uploads past expiry and deletes files for completed, cancelled, expired or refunded orders. Access ends with the delivery state change. The app uses private temporary files for preview and the OS save dialog for an explicit download. Exported copies are managed by the device user.
+| Call | What it does |
+|---|---|
+| `PUT /v1/print-uploads/{uploadId}` | Raw `application/pdf`, one file, `uploadId` a UUID chosen by the app; optional percent-encoded `X-File-Name`. `204` when stored; repeating it is safe. Unused uploads expire after 1 hour. |
+| `DELETE /v1/print-uploads/{uploadId}` | Removes an upload that isn't on an order. `204`, also when there is nothing to remove. |
+| `POST /v1/requests` | Optional `printPdfIds` (in print order), Essentials quotes only. All files attach with the order, or none. |
+| `GET /v1/requests/{id}` | `printPdfs: [{id, fileName, sizeBytes, pageCount}]`, only for the requester and the assigned agent while available. |
+| `GET /v1/requests/{id}/print-pdfs/{fileId}` | The file, as a private, uncached attachment. |
 
-Deploy Flyway V20 before releasing the native clients. In production, the existing S3-compatible bucket stays private. Grant the backend credentials read, write and delete permissions on `print-pdfs/`, enable encryption at rest, and configure prompt removal of noncurrent versions if the bucket keeps versions. Keep HTTPS at the API edge and allow 10 MiB bodies on the PDF upload route. This API proxies PDF bytes so each download gets a fresh assignment check. Watch PDF route latency, storage errors, and the `print-pdf-retention` job when rolling out.
+Errors: `413 PRINT_PDF_SIZE` (over 10 MiB in total), `422 PRINT_PDF_INVALID`, `409 PRINT_PDF_UNAVAILABLE` (expired or
+already used; upload again), `409 PRINT_PDF_QUOTA` (too many unused uploads), `503 PRINT_PDF_BUSY`.

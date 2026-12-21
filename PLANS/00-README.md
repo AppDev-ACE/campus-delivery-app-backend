@@ -25,6 +25,8 @@ This folder holds the complete technical and product plan for the Campus Deliver
 | 14 | [Frontend Architecture](14-frontend-architecture.md) | React Native structure, libraries, offline handling, native modules |
 | 15 | [DevOps & Environments](15-devops-environments.md) | dev/staging/prod, CI/CD, secrets, monitoring, store release |
 | 16 | [Roadmap](16-roadmap.md) | Milestones and their order |
+| 17 | [Traffic, caching and resilience](17-traffic-caching-and-resilience.md) | Polling, caching, rate limits |
+| 18 | [Print files](18-print-files.md) | Xerox PDF uploads, limits and expiry |
 
 ## Key decisions (ADR summary)
 
