@@ -286,6 +286,40 @@ public class StorageService {
         return Optional.of(new Download(contentType, null, end, cacheUntil, localPath(key)));
     }
 
+    private static final Duration PRINT_STORAGE_TIMEOUT = Duration.ofSeconds(20);
+
+    public void putPrintPdf(String key, byte[] bytes) throws IOException {
+        if (s3()) {
+            s3.putObject(r -> r.bucket(bucket).key(key).contentType("application/pdf")
+                    .cacheControl("private, no-store")
+                    .overrideConfiguration(c -> c.apiCallTimeout(PRINT_STORAGE_TIMEOUT)), RequestBody.fromBytes(bytes));
+            return;
+        }
+        put(key, bytes, "application/pdf");
+    }
+
+    public InputStream openPrintPdf(String key) throws IOException {
+        if (s3()) {
+            try {
+                return s3.getObject(r -> r.bucket(bucket).key(key)
+                        .overrideConfiguration(c -> c.apiCallTimeout(PRINT_STORAGE_TIMEOUT)));
+            } catch (NoSuchKeyException e) {
+                throw ApiException.notFound();
+            }
+        }
+        if (!local() || !Files.isRegularFile(localPath(key))) throw ApiException.notFound();
+        return Files.newInputStream(localPath(key));
+    }
+
+    public void deletePrintPdf(String key) throws IOException {
+        if (s3()) {
+            s3.deleteObject(r -> r.bucket(bucket).key(key)
+                    .overrideConfiguration(c -> c.apiCallTimeout(PRINT_STORAGE_TIMEOUT)));
+            return;
+        }
+        delete(key);
+    }
+
     public void put(String key, byte[] bytes, String contentType) throws IOException {
         if (key.contains("..")) {
             throw ApiException.validation("Bad key");

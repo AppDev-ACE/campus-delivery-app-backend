@@ -1071,3 +1071,14 @@ is masked by the server.
 `POST /v1/requests` accepts `sharePhone` (default `false`). When true, the
 assigned agent's view of the request carries `requesterPhone` while its status is
 `ACCEPTED`, `AWAITING_TOPUP` or `PICKED_UP`. It is never in the feed.
+
+## Xerox / Print PDFs
+
+The requester can attach one optional PDF (up to 10 MiB and 999 pages) to an Essentials print request. The client falls back to file handoff instructions when the user skips the PDF. The capability flag `printPdfEnabled` in `GET /v1/campus/locations` lets the app roll out independently of the API.
+
+1. `PUT /v1/print-uploads/{uploadId}` accepts raw `application/pdf` using a UUID scoped to the authenticated requester. Optional `X-File-Name` contains a percent-encoded filename. The server returns `204` once the private object is ready. A retry uses the same UUID for the same file. The server bounds input size and concurrent parsing, validates PDF structure, and rejects encrypted documents and common forms of active or embedded content.
+2. `POST /v1/requests` accepts optional `printPdfId`. It checks ownership and expiry and attaches the ready upload in the same PostgreSQL transaction that creates the request and its payment record. A file can be claimed once. An unclaimed upload expires after one hour. Existing create idempotency handles a lost response after checkout creation.
+3. `GET /v1/requests/{id}` returns `printPdf: {fileName, sizeBytes}` only to authorized participants while the file is available. The open feed and request lists omit file metadata. `GET /v1/requests/{id}/print-pdf` rechecks authorization and streams the file with private, no-store caching and an attachment disposition. The requester sees it before and during delivery. Only the currently assigned agent can see it after accepting and while the delivery is in progress.
+4. The retention job removes unclaimed uploads past expiry and deletes files for completed, cancelled, expired or refunded orders. Access ends with the delivery state change. The app uses private temporary files for preview and the OS save dialog for an explicit download. Exported copies are managed by the device user.
+
+Deploy Flyway V20 before releasing the native clients. In production, the existing S3-compatible bucket stays private. Grant the backend credentials read, write and delete permissions on `print-pdfs/`, enable encryption at rest, and configure prompt removal of noncurrent versions if the bucket keeps versions. Keep HTTPS at the API edge and allow 10 MiB bodies on the PDF upload route. This API proxies PDF bytes so each download gets a fresh assignment check. Watch PDF route latency, storage errors, and the `print-pdf-retention` job when rolling out.

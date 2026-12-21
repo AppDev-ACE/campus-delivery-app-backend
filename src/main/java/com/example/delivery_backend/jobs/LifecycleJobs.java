@@ -4,6 +4,7 @@ import com.example.delivery_backend.agent.AgentService;
 import com.example.delivery_backend.chat.ChatService;
 import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.delivery.RequestAttachmentService;
+import com.example.delivery_backend.delivery.PrintPdfService;
 import com.example.delivery_backend.delivery.AgentFlowService;
 import com.example.delivery_backend.delivery.RequestRepository;
 import com.example.delivery_backend.delivery.RequestRow;
@@ -54,13 +55,16 @@ public class LifecycleJobs {
     private final TransactionTemplate tx;
     private final ChatService chat;
     private final RequestAttachmentService attachments;
+    private final PrintPdfService printPdfs;
 
     public LifecycleJobs(JdbcClient jdbc, RequestRepository requests, RequestService requestService, MoneyService money,
                          Notifier notifier, OutboxDispatcher outbox, WebhookService webhooks, PaymentService payments,
                          AgentService agents, QuoteService quotes, AppProperties props, TransactionTemplate tx,
-                         AgentFlowService agentFlow, ChatService chat, RequestAttachmentService attachments) {
+                         AgentFlowService agentFlow, ChatService chat, RequestAttachmentService attachments,
+                         PrintPdfService printPdfs) {
         this.chat = chat;
         this.attachments = attachments;
+        this.printPdfs = printPdfs;
         this.jdbc = jdbc;
         this.requests = requests;
         this.requestService = requestService;
@@ -135,6 +139,7 @@ public class LifecycleJobs {
         guarded("chat-retention", chat::purgeOldMessages);
         guarded("attachment-retention", attachments::purgeExpired);
         guarded("bill-photo-retention", attachments::purgeBillPhotos);
+        guarded("print-pdf-retention", printPdfs::purgeExpired);
     }
 
     // ------------------------------------------------------------------ timers

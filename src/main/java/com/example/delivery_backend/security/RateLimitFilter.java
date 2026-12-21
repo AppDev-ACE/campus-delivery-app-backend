@@ -32,6 +32,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
             new Rule("POST", Pattern.compile("^/v1/payments/verify$"), "verify", 20, Duration.ofMinutes(1)),
             new Rule("POST", Pattern.compile("^/v1/chats/[^/]+/messages$"), "chat", 20, Duration.ofMinutes(1)),
             new Rule("PUT", Pattern.compile("^/v1/chats/[^/]+/images/[^/]+/upload$"), "chat-presign", 10, Duration.ofMinutes(1)),
+            new Rule("PUT", Pattern.compile("^/v1/print-uploads/[^/]+$"), "print-upload", 6, Duration.ofMinutes(1)),
+            new Rule("GET", Pattern.compile("^/v1/requests/[^/]+/print-pdf$"), "print-download", 12, Duration.ofMinutes(1)),
             new Rule("PUT", Pattern.compile("^/v1/requests/[^/]+/attachments/[^/]+/upload$"), "attachment-presign", 10, Duration.ofMinutes(1)),
             new Rule("PUT", Pattern.compile("^/v1/chats/[^/]+/images/[^/]+(?:/complete)?$"), "chat-image", 10, Duration.ofMinutes(1)),
             new Rule("PUT", Pattern.compile("^/v1/requests/[^/]+/attachments/[^/]+(?:/complete)?$"), "request-photo", 10, Duration.ofMinutes(1)));

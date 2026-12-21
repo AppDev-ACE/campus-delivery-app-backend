@@ -36,7 +36,11 @@ public class RequestService {
 
     public record CreateCommand(UUID quoteId, String title, String description, Integer quantity, String notes,
                                 Instant deliverBy, Parcel parcel, String dropDetail,
-                                boolean sharePhone) {
+                                boolean sharePhone, UUID printPdfId) {
+        public CreateCommand(UUID quoteId, String title, String description, Integer quantity, String notes,
+                             Instant deliverBy, Parcel parcel, String dropDetail, boolean sharePhone) {
+            this(quoteId, title, description, quantity, notes, deliverBy, parcel, dropDetail, sharePhone, null);
+        }
     }
 
     public record CancelPreview(boolean allowed, long refundPaise, long cancelFeePaise, String reason) {
@@ -53,10 +57,11 @@ public class RequestService {
     private final AppProperties props;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final PrintPdfService printPdfs;
 
     public RequestService(JdbcClient jdbc, RequestRepository requests, QuoteService quotes, PaymentService payments,
                           MoneyService money, Notifier notifier, CryptoService crypto, RequestViews views,
-                          AppProperties props, TransactionTemplate tx, Clock clock) {
+                          AppProperties props, TransactionTemplate tx, Clock clock, PrintPdfService printPdfs) {
         this.jdbc = jdbc;
         this.requests = requests;
         this.quotes = quotes;
@@ -68,6 +73,7 @@ public class RequestService {
         this.props = props;
         this.tx = tx;
         this.clock = clock;
+        this.printPdfs = printPdfs;
     }
 
     // ------------------------------------------------------------------ create
@@ -85,6 +91,7 @@ public class RequestService {
             throw ApiException.validation("deliverBy must be at least 15 minutes from now");
         }
 
+        if (cmd.printPdfId() != null) printPdfs.requireAvailable(user.id(), cmd.printPdfId(), false);
         QuoteService.QuotePayload quote = quotes.consume(cmd.quoteId(), user.id());
         if (quote.category() == Category.PARCEL) {
             Parcel p = cmd.parcel();
@@ -93,6 +100,9 @@ public class RequestService {
                 throw ApiException.validation("PARCEL needs parcel.courier, parcel.nameOnLabel and parcel.trackingLast4 (4 characters)");
             }
         }
+        if (cmd.printPdfId() != null && quote.category() != Category.ESSENTIALS) {
+            throw ApiException.validation("A print PDF requires an Essentials quote");
+        }
         FareCalculator.Breakdown b = quote.breakdown();
         UUID requestId = Ids.newId();
 
@@ -100,6 +110,7 @@ public class RequestService {
         String orderId = payments.createGatewayOrder(requestId, "ORDER", b.totalPaise());
 
         tx.executeWithoutResult(status -> {
+            if (cmd.printPdfId() != null) printPdfs.requireAvailable(user.id(), cmd.printPdfId(), true);
             jdbc.sql("""
                     INSERT INTO delivery_request (id, college_id, requester_id, status, category, title, description,
                         quantity, size_class, pickup_location_id, drop_location_id, drop_detail_encrypted,
@@ -128,6 +139,7 @@ public class RequestService {
                     .param("cancelFee", b.cancelFeePaise()).param("total", b.totalPaise())
                     .param("sharePhone", cmd.sharePhone()).param("dropPin", quote.dropPinEncrypted())
                     .update();
+            if (cmd.printPdfId() != null) printPdfs.link(user.id(), cmd.printPdfId(), requestId);
             payments.insertPayment(requestId, "ORDER", orderId, b.totalPaise());
             requests.event(requestId, null, "PAYMENT_PENDING", user.id(), "REQUESTER", "created");
         });
@@ -165,7 +177,9 @@ public class RequestService {
 
     public Map<String, Object> view(UUID requestId, UUID userId) {
         RequestRow r = visible(requestId, userId);
-        return userId.equals(r.requesterId()) ? views.forRequester(r) : views.forAgent(r);
+        Map<String, Object> v = userId.equals(r.requesterId()) ? views.forRequester(r) : views.forAgent(r);
+        printPdfs.metadata(r, userId).ifPresent(pdf -> v.put("printPdf", pdf));
+        return v;
     }
 
     public Map<String, Object> detail(UUID requestId, UUID userId) {
@@ -173,6 +187,7 @@ public class RequestService {
         boolean asRequester = userId.equals(r.requesterId());
         Map<String, Object> v = asRequester ? views.forRequester(r) : views.forAgent(r);
         views.includeDropPin(r, v, asRequester);
+        printPdfs.metadata(r, userId).ifPresent(pdf -> v.put("printPdf", pdf));
         return v;
     }
 
@@ -219,7 +234,7 @@ public class RequestService {
             throw ApiException.notFound();
         }
         String prefix = id == null ? "orders" : "order-v" + rows.getFirst().version();
-        return ReadResponse.tag(prefix, List.of(userId, filter, uploadsEnabled, pickupCheck, "bill-photo",
+        return ReadResponse.tag(prefix, List.of(userId, filter, uploadsEnabled, pickupCheck, "print-pdf",
                 rows.stream().map(Revision::stamp).toList()));
     }
 

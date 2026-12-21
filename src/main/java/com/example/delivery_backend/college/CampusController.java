@@ -81,7 +81,8 @@ public class CampusController {
                 }, Collectors.toList())));
         List<Map<String, Object>> grouped = zones.entrySet().stream()
                 .map(e -> Map.<String, Object>of("zone", e.getKey(), "locations", e.getValue())).toList();
-        Map<String, Object> body = Map.of("zones", grouped, "requestAttachmentsEnabled", storage.enabled());
+        Map<String, Object> body = Map.of("zones", grouped, "requestAttachmentsEnabled", storage.enabled(),
+                "printPdfEnabled", storage.enabled());
         return ResponseEntity.ok().cacheControl(CacheControl.maxAge(TTL).cachePrivate())
                 .varyBy(HttpHeaders.AUTHORIZATION).eTag(ReadResponse.tag("campus-" + collegeId, body)).body(body);
     }
