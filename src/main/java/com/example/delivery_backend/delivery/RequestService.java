@@ -195,7 +195,7 @@ public class RequestService {
         String sql = """
                 SELECT d.version, jsonb_build_array(d.id, d.version, d.xmin::text, u.xmin::text,
                        pickup.xmin::text, destination.xmin::text, a.rating_avg, a.deliveries_count,
-                       (%s) < now() - make_interval(secs => :ttl),
+                       (%s) <= now() - make_interval(secs => :ttl),
                        CASE WHEN (d.status = 'PICKED_UP' OR (:pickupCheck AND d.status IN ('ACCEPTED','AWAITING_TOPUP')))
                                  AND a.located_at >= d.accepted_at AND a.located_at > now() - interval '2 minutes'
                             THEN jsonb_build_array(a.lat, a.lng, a.located_at, extract(epoch FROM now()-a.located_at)::int)
@@ -219,7 +219,7 @@ public class RequestService {
             throw ApiException.notFound();
         }
         String prefix = id == null ? "orders" : "order-v" + rows.getFirst().version();
-        return ReadResponse.tag(prefix, List.of(userId, filter, uploadsEnabled, pickupCheck,
+        return ReadResponse.tag(prefix, List.of(userId, filter, uploadsEnabled, pickupCheck, "bill-photo",
                 rows.stream().map(Revision::stamp).toList()));
     }
 

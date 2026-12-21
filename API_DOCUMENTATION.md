@@ -801,6 +801,17 @@ Errors: `503 STORAGE_NOT_CONFIGURED`.
 
 Compress the photo on the device before upload. Then call `POST /v1/requests/{id}/pickup` with the `key`.
 
+#### Viewing the agent’s pickup bill
+
+After the agent submits the bill, both participant views include the actual item cost in `actualBillPaise` and,
+while the receipt is available, an opaque `billPhotoId`. These fields are available during top-up approval.
+
+- `GET /v1/requests/{id}/bill-photo/{photoId}/url` returns a private, short-lived download grant. S3 clients
+  download directly using `getUrl`. For `local: true`, use the authenticated route without `/url` to read the JPEG.
+- Both endpoints require the requester or the current assigned agent. They return `404` for a mismatched
+  photo ID or an unrelated user. The receipt expires 30 days after the delivery ends; the actual amount stays
+  on the order.
+
 ### Bill and receipt photos (requester attachments)
 
 The requester can attach up to **3** photos to a delivery (a shop bill, an order receipt) to help the agent.

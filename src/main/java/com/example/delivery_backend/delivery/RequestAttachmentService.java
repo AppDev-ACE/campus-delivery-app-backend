@@ -2,6 +2,7 @@ package com.example.delivery_backend.delivery;
 
 import com.example.delivery_backend.common.ApiException;
 import com.example.delivery_backend.common.AppProperties;
+import com.example.delivery_backend.common.CryptoService;
 import com.example.delivery_backend.common.Db;
 import com.example.delivery_backend.common.Ids;
 import com.example.delivery_backend.me.UserRow;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -169,13 +171,34 @@ public class RequestAttachmentService {
                 .param("r", r.id()).param("id", attachmentId).query(MAPPER).optional()
                 .orElseThrow(ApiException::notFound);
         if (expired(r)) throw expiredError();
-        Instant expiry = r.finalAt() == null ? null : r.finalAt().plus(RETENTION_AFTER_FINAL);
-        return storage.download(a.objectKey(), a.contentType(), expiry).orElseThrow(this::expiredError);
+        return storage.download(a.objectKey(), a.contentType(), photoExpiry(r)).orElseThrow(this::expiredError);
+    }
+
+    /** Key changes when an agent submits a replacement; the client must reload that receipt. */
+    public String billPhotoId(RequestRow r) {
+        if (!storage.enabled() || r.billPhotoDeletedAt() != null || expired(r)) return null;
+        return billRevision(r);
+    }
+
+    public PhotoTransfer.Download billImage(RequestRow r, String photoId) {
+        if (!photoId.equals(billRevision(r))) throw ApiException.notFound();
+        if (r.billPhotoDeletedAt() != null || expired(r)) throw expiredError();
+        return storage.download(r.billPhotoKey(), "image/jpeg", photoExpiry(r)).orElseThrow(this::expiredError);
+    }
+
+    private static String billRevision(RequestRow r) {
+        String key = r.billPhotoKey();
+        return key == null ? null : CryptoService.sha256Hex(key.getBytes(StandardCharsets.UTF_8));
     }
 
     private boolean expired(RequestRow r) {
+        Instant expiry = photoExpiry(r);
+        return expiry != null && !expiry.isAfter(clock.instant());
+    }
+
+    private static Instant photoExpiry(RequestRow r) {
         Instant finalAt = r.finalAt();
-        return finalAt != null && finalAt.plus(RETENTION_AFTER_FINAL).isBefore(clock.instant());
+        return finalAt == null ? null : finalAt.plus(RETENTION_AFTER_FINAL);
     }
 
     private Optional<Attachment> byClientId(UUID requestId, String clientId) {

@@ -64,4 +64,16 @@ public class RequestAttachmentController {
         RequestRow r = requests.visible(id, principal.userId());
         return attachments.image(r, attachmentId).legacy();
     }
+
+    @GetMapping("/v1/requests/{id}/bill-photo/{photoId}/url")
+    public ResponseEntity<Map<String, Object>> billUrl(AuthPrincipal principal, @PathVariable UUID id,
+                                                        @PathVariable String photoId) {
+        return attachments.billImage(requests.visible(id, principal.userId()), photoId).grant();
+    }
+
+    @GetMapping("/v1/requests/{id}/bill-photo/{photoId}")
+    public ResponseEntity<byte[]> billImage(AuthPrincipal principal, @PathVariable UUID id, @PathVariable String photoId)
+            throws IOException {
+        return attachments.billImage(requests.visible(id, principal.userId()), photoId).legacy();
+    }
 }

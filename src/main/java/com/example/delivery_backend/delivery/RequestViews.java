@@ -59,8 +59,8 @@ public class RequestViews {
                 "topupPaise", r.topupPaise(),
                 "topupPaid", r.topupPaid(),
                 "cancelFeePaise", r.cancelFeePaise()));
-        v.put("actualBillPaise", r.actualBillPaise());
-        v.put("hasBillPhoto", r.billPhotoKey() != null);
+        includePickupBill(r, v);
+        v.put("hasBillPhoto", v.containsKey("billPhotoId"));
         var photos = attachments.views(r);
         v.put("attachments", photos);
         v.put("canAddAttachment", attachments.canAdd(r, photos.size()));
@@ -99,7 +99,7 @@ public class RequestViews {
         v.put("earnPaise", r.agentSharePaise());
         v.put("itemEstimatePaise", r.itemEstimatePaise());
         v.put("itemBudgetPaise", r.itemHoldPaise() + (r.topupPaid() ? r.topupPaise() : 0));
-        v.put("actualBillPaise", r.actualBillPaise());
+        includePickupBill(r, v);
         v.put("topupPaise", r.topupPaise());
         v.put("topupPaid", r.topupPaid());
         v.put("pickupLocationCheckEnabled", props.checksPickupLocation());
@@ -109,6 +109,12 @@ public class RequestViews {
             v.put("pickupReminderSent", r.pickupReminderAt() == null);
         }
         return v;
+    }
+
+    private void includePickupBill(RequestRow r, Map<String, Object> view) {
+        view.put("actualBillPaise", r.actualBillPaise());
+        String photoId = attachments.billPhotoId(r);
+        if (photoId != null) view.put("billPhotoId", photoId);
     }
 
     /** Feed card for any online agent: category, points, distance, earn, title, age. Nothing else. */

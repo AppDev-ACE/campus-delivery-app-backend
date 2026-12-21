@@ -96,6 +96,68 @@ class ForegroundReadsTest {
     }
 
     @Test
+    void submittedPickupBillIsVisibleToBothParticipantsBeforeTopupApproval() throws Exception {
+        UUID requester = student();
+        UUID agent = student();
+        UUID outsider = student();
+        UUID id = delivery(requester, agent);
+        String path = "/v1/requests/" + id;
+        jdbc.sql("""
+                UPDATE delivery_request SET category = 'FOOD', item_hold_paise = 10000,
+                       item_estimate_paise = 10000, total_paise = 13000 WHERE id = :id""").param("id", id).update();
+        jdbc.sql("INSERT INTO agent_profile (user_id, kyc_status, is_online) VALUES (:agent, 'ACTIVATED', true)")
+                .param("agent", agent).update();
+        String before = tag(get(requester, path, null));
+
+        var uploadGrant = post(agent, "/v1/uploads/bill", Map.of());
+        assertThat(uploadGrant.statusCode()).isEqualTo(200);
+        var upload = Json.tree(uploadGrant.body());
+        String storageKey = upload.path("key").asText();
+        URI put = URI.create(upload.path("putUrl").asText());
+        var uploaded = http.send(request(null, put.getRawPath() + "?" + put.getRawQuery())
+                .header("Content-Type", "image/jpeg").PUT(HttpRequest.BodyPublishers.ofByteArray(JPEG)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(uploaded.statusCode()).isEqualTo(204);
+
+        var submitted = post(agent, path + "/pickup", Map.of("billPhotoKey", storageKey, "actualBillPaise", 12050));
+        assertThat(submitted.statusCode()).as(submitted.body()).isEqualTo(200);
+        var agentView = Json.tree(submitted.body());
+        assertThat(agentView.path("status").asText()).isEqualTo("AWAITING_TOPUP");
+        assertThat(agentView.path("actualBillPaise").asInt()).isEqualTo(12050);
+        String photoId = agentView.path("billPhotoId").asText();
+        assertThat(photoId).isNotBlank();
+        var changed = get(requester, path, before);
+        assertThat(changed.statusCode()).isEqualTo(200);
+        assertThat(changed.body()).doesNotContain(storageKey);
+        var requesterView = Json.tree(changed.body());
+        assertThat(requesterView.path("billPhotoId").asText()).isEqualTo(photoId);
+        assertThat(requesterView.path("actualBillPaise").asInt()).isEqualTo(12050);
+        assertThat(requesterView.path("fare").path("topupPaise").asInt()).isEqualTo(2050);
+
+        String photo = path + "/bill-photo/" + photoId;
+        for (UUID participant : new UUID[]{requester, agent}) {
+            var grant = get(participant, photo + "/url", null);
+            assertThat(grant.statusCode()).isEqualTo(200);
+            assertThat(grant.headers().firstValue("Cache-Control").orElseThrow()).contains("private", "no-store");
+            assertThat(Json.tree(grant.body()).path("local").asBoolean()).isTrue();
+            var bytes = http.send(request(participant, photo).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(bytes.statusCode()).isEqualTo(200);
+            assertThat(bytes.body()).isEqualTo(JPEG);
+        }
+        assertThat(get(outsider, photo + "/url", null).statusCode()).isEqualTo(404);
+        assertThat(get(outsider, photo, null).statusCode()).isEqualTo(404);
+        assertThat(get(null, photo + "/url", null).statusCode()).isEqualTo(401);
+        assertThat(get(requester, path + "/bill-photo/wrong-id/url", null).statusCode()).isEqualTo(404);
+
+        jdbc.sql("UPDATE delivery_request SET status = 'DELIVERED', delivered_at = now() - interval '31 days' WHERE id = :id")
+                .param("id", id).update();
+        assertThat(get(requester, photo + "/url", null).statusCode()).isEqualTo(410);
+        var expired = Json.tree(get(requester, path, null).body());
+        assertThat(expired.has("billPhotoId")).isFalse();
+        assertThat(expired.path("actualBillPaise").asInt()).isEqualTo(12050);
+    }
+
+    @Test
     void staticReadsAndHomeRespectScope() throws Exception {
         UUID requester = student();
         UUID agent = student();
@@ -279,6 +341,13 @@ class ForegroundReadsTest {
         var builder = request(user, path);
         if (etag != null) builder.header("If-None-Match", etag);
         return http.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> post(UUID user, String path, Map<String, Object> data) throws Exception {
+        return http.send(request(user, path).header("Content-Type", "application/json")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .POST(HttpRequest.BodyPublishers.ofString(Json.write(data))).build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     private UUID student() {
