@@ -76,6 +76,30 @@ class NotificationInboxTest {
     }
 
     @Test
+    void clearsOneOrAllOfOnlyTheCallersNotifications() throws Exception {
+        doNothing().when(pushes).sendToDevices(any(), any(), any(), any(), any(), any());
+        UUID requester = user();
+        UUID someoneElse = user();
+        event("PUSH", requester, "Agent assigned", "Ravi is picking up your order", UUID.randomUUID());
+        event("PUSH", requester, "Picked up", "On the way", UUID.randomUUID());
+        event("PUSH", someoneElse, "Delivered", "Enjoy", UUID.randomUUID());
+        outbox.dispatchBatch();
+        String first = Json.tree(get(requester).body()).path("items").get(0).path("id").asText();
+
+        assertThat(delete(someoneElse, "/v1/notifications/" + first).statusCode()).isEqualTo(204);
+        assertThat(Json.tree(get(requester).body()).path("items").size()).isEqualTo(2);
+
+        assertThat(delete(requester, "/v1/notifications/" + first).statusCode()).isEqualTo(204);
+        var left = Json.tree(get(requester).body());
+        assertThat(left.path("items").size()).isEqualTo(1);
+        assertThat(left.path("unread").asInt()).isEqualTo(1);
+
+        assertThat(delete(requester, "/v1/notifications").statusCode()).isEqualTo(204);
+        assertThat(Json.tree(get(requester).body()).path("items").size()).isZero();
+        assertThat(Json.tree(get(someoneElse).body()).path("items").size()).isEqualTo(1);
+    }
+
+    @Test
     void aRatingReminderThatIsNoLongerNeededIsNotListed() {
         doNothing().when(pushes).sendToDevices(any(), any(), any(), any(), any(), any());
         UUID requester = user();
@@ -112,6 +136,11 @@ class NotificationInboxTest {
         return client.send(request(user, "/v1/notifications/read")
                 .header("Idempotency-Key", UUID.randomUUID().toString())
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> delete(UUID user, String path) throws Exception {
+        return client.send(request(user, path).header("Idempotency-Key", UUID.randomUUID().toString()).DELETE().build(),
                 HttpResponse.BodyHandlers.ofString());
     }
 

@@ -259,6 +259,12 @@ The pushes sent to the caller, newest first, for the list behind the Home bell. 
 ### `POST /v1/notifications/read`
 Marks all of the caller's notifications read. Response `204`.
 
+### `DELETE /v1/notifications`
+Removes all of the caller's notifications, including those past the listed limit. Response `204`.
+
+### `DELETE /v1/notifications/{id}`
+Removes one of the caller's notifications. Response `204`, also when there is nothing to remove.
+
 ### `DELETE /v1/devices/{token}`
 Unregister on logout. `{token}` = the FCM token (URL-encode it). Response `204`.
 
