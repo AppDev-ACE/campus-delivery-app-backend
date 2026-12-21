@@ -21,7 +21,7 @@ public record AppProperties(
 ) {
 
     public boolean checksPickupLocation() {
-        return pickupLocationCheckEnabled != null ? pickupLocationCheckEnabled : !auth.devMode();
+        return Boolean.TRUE.equals(pickupLocationCheckEnabled);
     }
 
     public record Auth(String mode, String firebaseProjectId, List<String> extraTestDomains, List<String> adminEmails,

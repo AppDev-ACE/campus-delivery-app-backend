@@ -2,6 +2,8 @@ package com.example.delivery_backend.delivery;
 
 import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.Json;
+import com.example.delivery_backend.security.DevTokenVerifier;
+import com.example.delivery_backend.security.TokenVerifier;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -10,6 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.context.bean.override.convention.TestBean;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -24,8 +27,7 @@ import static org.mockito.Mockito.doReturn;
 
 /** The agent's position is compared with the pickup point when they confirm pickup. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "app.auth.mode=dev", "app.payments.provider=fake", "app.rate-limits.enabled=false",
-        "app.pickup-location-check-enabled=true"
+        "app.auth.mode=firebase", "app.payments.provider=fake", "app.rate-limits.enabled=false"
 })
 class PickupLocationCheckTest {
     private static final UUID COLLEGE = UUID.fromString("01938000-0000-7000-8000-000000000001");
@@ -38,14 +40,18 @@ class PickupLocationCheckTest {
 
     @MockitoBean(name = "taskScheduler") private TaskScheduler scheduler;
     @MockitoSpyBean private AppProperties props;
+    @TestBean(methodName = "testTokenVerifier") private TokenVerifier tokenVerifier;
     @LocalServerPort private int port;
     @Autowired private JdbcClient jdbc;
     @Autowired private RequestRepository requests;
     private final HttpClient client = HttpClient.newHttpClient();
 
+    static TokenVerifier testTokenVerifier() {
+        return new DevTokenVerifier();
+    }
+
     @Test
-    void disabledCheckIgnoresPickupCoordinatesAndStaleClientHeartbeats() throws Exception {
-        doReturn(false).when(props).checksPickupLocation();
+    void firebaseModeDefaultsToIgnoringPickupCoordinatesAndPriorHeartbeats() throws Exception {
         UUID requester = user(false);
         UUID agent = user(true);
         UUID order = accept(requester, agent);
@@ -69,6 +75,7 @@ class PickupLocationCheckTest {
 
     @Test
     void refusesAnAccurateFixFarFromThePickupPoint() throws Exception {
+        doReturn(true).when(props).checksPickupLocation();
         UUID agent = user(true);
         UUID order = accept(user(false), agent);
         var refused = call(agent, order, "/pickup", "{" + FAR + ",\"accuracyM\":12}");
@@ -85,6 +92,7 @@ class PickupLocationCheckTest {
 
     @Test
     void refusesAFreshHeartbeatFarAwayWhenThePhoneSendsNoPosition() throws Exception {
+        doReturn(true).when(props).checksPickupLocation();
         UUID agent = user(true);
         UUID order = accept(user(false), agent);
         jdbc.sql("UPDATE agent_profile SET lat = 10.739, lng = 79.01956, located_at = now() WHERE user_id = :u")
@@ -94,6 +102,7 @@ class PickupLocationCheckTest {
 
     @Test
     void aHeartbeatNearbyCanFlagButNeverBlock() throws Exception {
+        doReturn(true).when(props).checksPickupLocation();
         UUID agent = user(true);
         UUID order = accept(user(false), agent);
         // About 200 m north: the heartbeat may repeat an old, vague reading from an agent now in the queue.
@@ -105,6 +114,7 @@ class PickupLocationCheckTest {
 
     @Test
     void letsPickupThroughButFlagsItWhenGpsCannotTell() throws Exception {
+        doReturn(true).when(props).checksPickupLocation();
         UUID agent = user(true);
         UUID noFix = accept(user(false), agent);
         assertThat(call(agent, noFix, "/pickup", "{}").statusCode()).isEqualTo(200);
