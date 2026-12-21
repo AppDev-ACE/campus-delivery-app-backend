@@ -196,7 +196,7 @@ public class RequestService {
                 SELECT d.version, jsonb_build_array(d.id, d.version, d.xmin::text, u.xmin::text,
                        pickup.xmin::text, destination.xmin::text, a.rating_avg, a.deliveries_count,
                        (%s) < now() - make_interval(secs => :ttl),
-                       CASE WHEN d.status IN ('ACCEPTED','AWAITING_TOPUP','PICKED_UP')
+                       CASE WHEN (d.status = 'PICKED_UP' OR (:pickupCheck AND d.status IN ('ACCEPTED','AWAITING_TOPUP')))
                                  AND a.located_at >= d.accepted_at AND a.located_at > now() - interval '2 minutes'
                             THEN jsonb_build_array(a.lat, a.lng, a.located_at, extract(epoch FROM now()-a.located_at)::int)
                        END)::text AS revision
@@ -206,7 +206,9 @@ public class RequestService {
                 LEFT JOIN app_user u ON u.id = CASE WHEN d.requester_id = :u THEN d.agent_id ELSE d.requester_id END
                 LEFT JOIN agent_profile a ON d.requester_id = :u AND a.user_id = d.agent_id
                 WHERE %s""".formatted(RequestRow.FINAL_AT_SQL, filter);
-        var query = jdbc.sql(sql).param("u", userId).param("ttl", RequestAttachmentService.RETENTION_AFTER_FINAL.toSeconds());
+        boolean pickupCheck = props.checksPickupLocation();
+        var query = jdbc.sql(sql).param("u", userId).param("pickupCheck", pickupCheck)
+                .param("ttl", RequestAttachmentService.RETENTION_AFTER_FINAL.toSeconds());
         if (id != null) {
             query = query.param("id", id);
         }
@@ -217,7 +219,8 @@ public class RequestService {
             throw ApiException.notFound();
         }
         String prefix = id == null ? "orders" : "order-v" + rows.getFirst().version();
-        return ReadResponse.tag(prefix, List.of(userId, filter, uploadsEnabled, rows.stream().map(Revision::stamp).toList()));
+        return ReadResponse.tag(prefix, List.of(userId, filter, uploadsEnabled, pickupCheck,
+                rows.stream().map(Revision::stamp).toList()));
     }
 
     public List<Map<String, Object>> list(UUID userId, String role, String which) {

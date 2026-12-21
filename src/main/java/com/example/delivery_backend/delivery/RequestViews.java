@@ -4,6 +4,7 @@ import com.example.delivery_backend.agent.AgentRepository;
 import com.example.delivery_backend.college.CampusService;
 import com.example.delivery_backend.college.Coordinates;
 import com.example.delivery_backend.college.Location;
+import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.CryptoService;
 import com.example.delivery_backend.common.Ids;
 import com.example.delivery_backend.common.Json;
@@ -32,14 +33,16 @@ public class RequestViews {
     private final AgentRepository agents;
     private final CryptoService crypto;
     private final RequestAttachmentService attachments;
+    private final AppProperties props;
 
     public RequestViews(CampusService campus, UserRepository users, AgentRepository agents, CryptoService crypto,
-                        RequestAttachmentService attachments) {
+                        RequestAttachmentService attachments, AppProperties props) {
         this.campus = campus;
         this.users = users;
         this.agents = agents;
         this.crypto = crypto;
         this.attachments = attachments;
+        this.props = props;
     }
 
     public Map<String, Object> forRequester(RequestRow r) {
@@ -64,7 +67,8 @@ public class RequestViews {
         v.put("otpAvailable", r.otpCipher() != null && Set.of("ACCEPTED", "AWAITING_TOPUP", "PICKED_UP").contains(r.status()));
         if (r.agentId() != null) {
             v.put("agent", agentCard(r.agentId()));
-            if (RequestRow.AGENT_ACTIVE.contains(r.status())) {
+            if ("PICKED_UP".equals(r.status())
+                    || (props.checksPickupLocation() && RequestRow.AGENT_ACTIVE.contains(r.status()))) {
                 agents.recentLocation(r.agentId(), r.acceptedAt()).ifPresent(at -> v.put("agentLocation", at));
             }
         }
@@ -98,6 +102,7 @@ public class RequestViews {
         v.put("actualBillPaise", r.actualBillPaise());
         v.put("topupPaise", r.topupPaise());
         v.put("topupPaid", r.topupPaid());
+        v.put("pickupLocationCheckEnabled", props.checksPickupLocation());
         if ("ACCEPTED".equals(r.status()) && r.pickupDeadlineAt() != null) {
             v.put("pickupDeadlineAt", r.pickupDeadlineAt());
             v.put("pickupDelayed", r.pickupDelayReason() != null);

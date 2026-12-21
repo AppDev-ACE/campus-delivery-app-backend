@@ -1,5 +1,6 @@
 package com.example.delivery_backend.delivery;
 
+import com.example.delivery_backend.common.AppProperties;
 import com.example.delivery_backend.common.Json;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,6 +9,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -18,10 +20,12 @@ import java.util.Base64;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
 
 /** The agent's position is compared with the pickup point when they confirm pickup. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "app.auth.mode=dev", "app.payments.provider=fake", "app.rate-limits.enabled=false"
+        "app.auth.mode=dev", "app.payments.provider=fake", "app.rate-limits.enabled=false",
+        "app.pickup-location-check-enabled=true"
 })
 class PickupLocationCheckTest {
     private static final UUID COLLEGE = UUID.fromString("01938000-0000-7000-8000-000000000001");
@@ -33,10 +37,35 @@ class PickupLocationCheckTest {
     private static final String FAR = "\"lat\":10.73900,\"lng\":79.01956";
 
     @MockitoBean(name = "taskScheduler") private TaskScheduler scheduler;
+    @MockitoSpyBean private AppProperties props;
     @LocalServerPort private int port;
     @Autowired private JdbcClient jdbc;
     @Autowired private RequestRepository requests;
     private final HttpClient client = HttpClient.newHttpClient();
+
+    @Test
+    void disabledCheckIgnoresPickupCoordinatesAndStaleClientHeartbeats() throws Exception {
+        doReturn(false).when(props).checksPickupLocation();
+        UUID requester = user(false);
+        UUID agent = user(true);
+        UUID order = accept(requester, agent);
+        var view = Json.tree(call(agent, order, "", null).body());
+        assertThat(view.path("pickupLocationCheckEnabled").isBoolean()).isTrue();
+        assertThat(view.path("pickupLocationCheckEnabled").booleanValue()).isFalse();
+
+        var confirmed = call(agent, order, "/pickup", "{" + FAR + ",\"accuracyM\":12}");
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+        assertThat(note(order)).isEqualTo("pickup location check disabled");
+        assertThat(jdbc.sql("SELECT located_at IS NULL FROM agent_profile WHERE user_id = :u")
+                .param("u", agent).query(Boolean.class).single()).isTrue();
+
+        UUID secondAgent = user(true);
+        UUID secondOrder = accept(requester, secondAgent);
+        jdbc.sql("UPDATE agent_profile SET lat = 10.739, lng = 79.01956, located_at = now() WHERE user_id = :u")
+                .param("u", secondAgent).update();
+        assertThat(Json.tree(call(requester, secondOrder, "", null).body()).has("agentLocation")).isFalse();
+        assertThat(call(secondAgent, secondOrder, "/pickup", "{}").statusCode()).isEqualTo(200);
+    }
 
     @Test
     void refusesAnAccurateFixFarFromThePickupPoint() throws Exception {

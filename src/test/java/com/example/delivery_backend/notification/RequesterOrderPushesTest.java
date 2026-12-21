@@ -92,6 +92,36 @@ class RequesterOrderPushesTest {
     }
 
     @Test
+    void sendsOnePickupDelayToTheRequesterEvenIfTheAcceptanceHasALaterTimestamp() throws Exception {
+        UUID requester = user("Asha", false);
+        UUID agent = user("Ravi", true);
+        UUID order = order(requester, "OTHER");
+        step(agent, order, "/accept", "{}");
+        // Transaction start times can disagree with the order in which mutations acquire the row lock.
+        jdbc.sql("""
+                UPDATE outbox_event SET created_at = now() + interval '1 minute'
+                WHERE aggregate_id = :r AND type = 'PUSH'""").param("r", order).update();
+        outbox.dispatchBatch();
+
+        step(agent, order, "/pickup-delay", "{\"reason\":\"PICKUP_NOT_READY\"}");
+        step(agent, order, "/pickup-delay", "{\"reason\":\"OTHER\"}");
+        outbox.dispatchBatch();
+
+        int version = jdbc.sql("SELECT version FROM delivery_request WHERE id = :r")
+                .param("r", order).query(Integer.class).single();
+        assertThat(sent()).filteredOn(p -> p.title().equals("Pickup is delayed")).singleElement()
+                .satisfies(p -> {
+                    assertThat(p.token()).isEqualTo(requester.toString());
+                    assertThat(p.data()).containsEntry("type", "REQUEST_UPDATE")
+                            .containsEntry("role", "REQUESTER").containsEntry("requestId", order.toString())
+                            .containsEntry("status", "ACCEPTED").containsEntry("version", version);
+                });
+        assertThat(jdbc.sql("SELECT user_id FROM user_notification WHERE data ->> 'requestId' = :r AND title = :t")
+                .param("r", order.toString()).param("t", "Pickup is delayed").query(UUID.class).list())
+                .containsExactly(requester);
+    }
+
+    @Test
     void aRetriedOlderUpdateDoesNotReplaceANewerOneButIsStillListed() {
         UUID requester = user("Asha", false);
         UUID order = UUID.randomUUID();

@@ -252,7 +252,7 @@ public class AgentFlowService {
                        version = version + 1, updated_at = now() WHERE id = :id""")
                 .param("deadline", Db.ts(extended)).param("reason", reason.name()).param("id", r.id()).update();
         requests.event(r.id(), "ACCEPTED", "ACCEPTED", agentId, "AGENT", "PICKUP_DELAY:" + reason.name());
-        notifier.pickupDelayed(r);
+        notifier.pickupDelayed(requests.find(r.id()).orElseThrow());
         return extended;
     }
 
@@ -291,7 +291,8 @@ public class AgentFlowService {
         if (!"ACCEPTED".equals(r.status())) {
             throw ApiException.invalidState("Pickup is only possible right after accepting");
         }
-        String where = checkAtPickup(r, agentId, position);
+        String where = props.checksPickupLocation() ? checkAtPickup(r, agentId, position)
+                : "pickup location check disabled";
         if (!r.category().hasItemCost()) {
             jdbc.sql("UPDATE delivery_request SET status = 'PICKED_UP', picked_up_at = now(), version = version + 1, "
                     + "updated_at = now() WHERE id = :id").param("id", r.id()).update();

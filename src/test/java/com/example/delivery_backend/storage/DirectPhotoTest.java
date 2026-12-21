@@ -50,7 +50,7 @@ class DirectPhotoTest {
         var s3 = new AppProperties.S3("http://127.0.0.1:" + bucket.getAddress().getPort(),
                 "us-west-004", "private-test", "example", "stand-in");
         storage = new StorageService(new AppProperties(null, null, null,
-                new AppProperties.Storage("s3", null, null, s3), null, null, null, null, null), Clock.systemUTC());
+                new AppProperties.Storage("s3", null, null, s3), null, null, null, null, null, null), Clock.systemUTC());
     }
 
     @AfterEach

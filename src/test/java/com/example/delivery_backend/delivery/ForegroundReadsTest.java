@@ -34,6 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "app.auth.mode=dev", "app.payments.provider=fake", "app.jobs.enabled=false",
+        "app.pickup-location-check-enabled=true",
         "app.storage.provider=local", "app.storage.local-dir=${java.io.tmpdir}/foreground-reads"})
 class ForegroundReadsTest {
     private static final UUID COLLEGE = UUID.fromString("01938000-0000-7000-8000-000000000001");

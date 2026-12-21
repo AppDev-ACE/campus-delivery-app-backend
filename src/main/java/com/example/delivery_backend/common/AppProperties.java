@@ -16,8 +16,13 @@ public record AppProperties(
         String minSupportedVersion,
         Timers timers,
         Limits limits,
-        Retention retention
+        Retention retention,
+        Boolean pickupLocationCheckEnabled
 ) {
+
+    public boolean checksPickupLocation() {
+        return pickupLocationCheckEnabled != null ? pickupLocationCheckEnabled : !auth.devMode();
+    }
 
     public record Auth(String mode, String firebaseProjectId, List<String> extraTestDomains, List<String> adminEmails,
                        String adminCollege) {
