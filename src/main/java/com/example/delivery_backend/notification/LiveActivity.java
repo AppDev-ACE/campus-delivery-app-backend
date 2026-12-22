@@ -12,7 +12,7 @@ import java.util.Map;
  */
 public record LiveActivity(String requestId, String shortId, int stage, String stageTitle, String agentFirstName,
                            String pickupName, String dropName, boolean start, boolean end, long ts,
-                           String alertTitle, String alertBody) {
+                           String alertTitle, String alertBody, Integer version) {
 
     /** Seconds a card may sit without an update before iOS greys it out. Orders move well within this. */
     public static final long STALE_AFTER_S = 3600;
@@ -24,7 +24,7 @@ public record LiveActivity(String requestId, String shortId, int stage, String s
         return new LiveActivity(String.valueOf(p.get("requestId")), str(p.get("shortId")), (int) num(p.get("stage")),
                 str(p.get("stageTitle")), str(p.get("agentFirstName")), str(p.get("pickupName")), str(p.get("dropName")),
                 Boolean.TRUE.equals(p.get("start")), Boolean.TRUE.equals(p.get("end")), num(p.get("ts")),
-                str(p.get("alertTitle")), str(p.get("alertBody")));
+                str(p.get("alertTitle")), str(p.get("alertBody")), p.get("version") instanceof Number n ? n.intValue() : null);
     }
 
     /** ActivityKit ContentState: keys must match DeliveryAttributes.ContentState in the iOS widget. */
@@ -36,6 +36,7 @@ public record LiveActivity(String requestId, String shortId, int stage, String s
             state.put("agentFirstName", agentFirstName);
         }
         state.put("updatedAt", ts);
+        if (version != null) state.put("version", version);
         return state;
     }
 
@@ -65,6 +66,7 @@ public record LiveActivity(String requestId, String shortId, int stage, String s
         data.put("start", String.valueOf(start));
         data.put("end", String.valueOf(end));
         data.put("ts", String.valueOf(ts));
+        if (version != null) data.put("version", version.toString());
         return data;
     }
 

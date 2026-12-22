@@ -5,6 +5,9 @@ import com.example.delivery_backend.college.CampusService;
 import com.example.delivery_backend.common.ApiException;
 import com.example.delivery_backend.common.Ids;
 import com.example.delivery_backend.common.Json;
+import com.example.delivery_backend.delivery.RequestRepository;
+import com.example.delivery_backend.delivery.RequestRow;
+import com.example.delivery_backend.notification.Notifier;
 import com.example.delivery_backend.security.AuthPrincipal;
 import com.example.delivery_backend.security.VerifiedToken;
 import org.slf4j.Logger;
@@ -32,12 +35,18 @@ public class MeService {
     private final CampusService campus;
     private final Clock clock;
 
-    public MeService(JdbcClient jdbc, UserRepository users, AgentRepository agents, CampusService campus, Clock clock) {
+    private final RequestRepository requests;
+    private final Notifier notifier;
+
+    public MeService(JdbcClient jdbc, UserRepository users, AgentRepository agents, CampusService campus, Clock clock,
+                     RequestRepository requests, Notifier notifier) {
         this.jdbc = jdbc;
         this.users = users;
         this.agents = agents;
         this.campus = campus;
         this.clock = clock;
+        this.requests = requests;
+        this.notifier = notifier;
     }
 
     /** Idempotent upsert of the user from the verified token; returns the onboarding gates. */
@@ -191,15 +200,18 @@ public class MeService {
      * Files an ActivityKit token (PLANS/07 §4.3). START tokens belong to the phone, UPDATE tokens to one activity of
      * one request. deviceToken is the phone's FCM token, which FCM needs next to the activity token.
      */
+    @Transactional
     public void registerLiveActivity(UUID userId, UUID requestId, String platform, String kind, String token,
-                                     String deviceToken) {
+                                     String deviceToken, Integer version) {
+        RequestRow request = null;
         if ("UPDATE".equals(kind)) {
             if (requestId == null) {
                 throw ApiException.validation("requestId is required for UPDATE tokens");
             }
-            int visible = jdbc.sql("SELECT count(*) FROM delivery_request WHERE id = :r AND (requester_id = :u OR agent_id = :u)")
-                    .param("r", requestId).param("u", userId).query(Integer.class).single();
-            if (visible == 0) {
+            // Serialize with delivery transitions. Either this token sees the new revision here,
+            // or the transition commits after registration and its outbox update can find the token.
+            request = requests.lock(requestId);
+            if (!userId.equals(request.requesterId())) {
                 throw ApiException.notFound();
             }
         } else {
@@ -210,13 +222,16 @@ public class MeService {
                         .param("u", userId).param("d", deviceToken).param("t", token).update();
             }
         }
-        jdbc.sql("""
+        UUID tokenId = jdbc.sql("""
                 INSERT INTO live_activity_token (id, request_id, user_id, platform, kind, token, device_fcm_token)
                 VALUES (:id, :r, :u, :p, :k, :t, :d)
                 ON CONFLICT (token) DO UPDATE SET request_id = :r, user_id = :u, platform = :p, kind = :k,
-                       device_fcm_token = coalesce(:d, live_activity_token.device_fcm_token)""")
+                       device_fcm_token = coalesce(:d, live_activity_token.device_fcm_token) RETURNING id""")
                 .param("id", Ids.newId()).param("r", requestId).param("u", userId).param("p", platform).param("k", kind)
-                .param("t", token).param("d", deviceToken).update();
+                .param("t", token).param("d", deviceToken).query(UUID.class).single();
+        if ("ios".equals(platform) && request != null && version != null && request.version() > version) {
+            notifier.catchUpActivity(request, tokenId);
+        }
     }
 
     public void unregisterLiveActivity(UUID userId, String token) {

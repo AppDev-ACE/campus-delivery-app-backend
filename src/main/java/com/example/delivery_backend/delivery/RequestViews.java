@@ -161,6 +161,7 @@ public class RequestViews {
         v.put("shortId", Ids.shortId(r.id()));
         v.put("status", r.status());
         v.put("version", r.version());
+        v.put("updatedAt", r.updatedAt());
         v.put("category", r.category().name());
         v.put("title", r.title());
         v.put("quantity", r.quantity());

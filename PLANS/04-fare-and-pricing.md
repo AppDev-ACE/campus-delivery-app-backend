@@ -24,25 +24,25 @@
 
 ## 3. Fee formulas
 
-Config (`pricing_config` row, JSON, versioned, effective-from timestamp):
+Config (`pricing_config` row, JSON, versioned, effective-from timestamp). These are the **version 2** values (`src/test/resources/pricing/v2.json`), published through `POST /v1/admin/pricing`; a fresh database still seeds version 1 (`V4__seed_sastra.sql`) until version 2 is published there. In version 2 the platform absorbed a price cut, so agents earn no less than under version 1:
 
-| Key | Default | Meaning |
+| Key | Version 2 | Meaning |
 |---|---|---|
-| `base_fee` | ₹10.00 | Fixed component |
-| `per_100m` | ₹2.00 | Per started 100 m |
-| `min_fee` | ₹15.00 | Floor (before surcharges) |
-| `max_fee` | ₹60.00 | Cap (before surcharges) |
+| `base_fee` | ₹9.00 | Fixed component |
+| `per_100m` | ₹1.80 | Per started 100 m |
+| `min_fee` | ₹13.50 | Floor (before surcharges) |
+| `max_fee` | ₹54.00 | Cap (before surcharges) |
 | `category_mult` | FOOD 1.0, PARCEL 1.0, ESSENTIALS 1.0, OTHER 1.0 | Lets ops tune by category later |
-| `size_surcharge` | SMALL 0, MEDIUM ₹5, BULKY ₹15 | Heavy or awkward items |
-| `night_surcharge` | ₹10 for 21:30–06:00 | Night hours |
+| `size_surcharge` | SMALL 0, MEDIUM ₹4.50, BULKY ₹13.50 | Heavy or awkward items |
+| `night_surcharge` | ₹9 for 21:30–06:00 | Night hours |
 | `peak_surcharge` | ₹0 (off at launch) | Lunch rush, controlled by ops (not automatic surge, so it can't be gamed) |
-| `convenience_flat` | ₹5.00 | Requester-paid platform fee |
+| `convenience_flat` | ₹3.00 | Requester-paid platform fee |
 | `convenience_pct_items` | 2% of item estimate | Only FOOD/ESSENTIALS |
 | `convenience_cap` | ₹30.00 | |
-| `commission_pct` | 15% of the delivery fee | Kept by the platform |
-| `item_buffer_pct` | 15% | Item hold on top of the estimate |
+| `commission_pct` | 5% of the delivery fee | Kept by the platform |
+| `item_buffer_pct` | 10% | Item hold on top of the estimate |
 | `item_estimate_max` | ₹1,500 | Limits the agent's out-of-pocket risk |
-| `cancel_fee_after_accept` | ₹10 (or 50% of the delivery fee, whichever is lower) | Paid to the agent |
+| `cancel_fee_after_accept` | ₹10 (or 55.6% of the delivery fee, whichever is lower) | Paid to the agent |
 
 ### 3.1 Formulas
 
@@ -69,7 +69,7 @@ Invariant (checked in code and in the reconciliation report):
 
 ### 3.2 Bill over the cap
 If `actualBill > itemHold`, the agent can't finish pickup until one of these happens:
-- the requester approves a **top-up** (`top_up = actualBill − itemHold`, max 25% of the estimate). This creates a second Razorpay order paid in-app, and the transfer includes it. Or
+- the requester approves a **top-up** (`top_up = actualBill − itemHold`, max 30% of the estimate). This creates a second Razorpay order paid in-app, and the transfer includes it. Or
 - the agent declines to buy (cancel before pickup, *no strike*, reason `PRICE_MISMATCH`).
 The top-up prompt has a 10-minute timeout. If it lapses, the request is cancelled with a full refund and no strike.
 
@@ -81,31 +81,31 @@ The top-up prompt has a 10-minute timeout. If it lapses, the request is cancelle
 
 Item estimate entry: the client sends `itemEstimatePaise`. The server checks it is > 0 and ≤ `item_estimate_max` for FOOD/ESSENTIALS, and that it is absent for the others.
 
-## 5. Worked examples (default config)
+## 5. Worked examples (version 2)
 
 **A. Parcel: Main Gate → Hostel V, 850 m, SMALL, 14:00**
-- distanceFee = clamp(10 + 9×2, 15, 60) = ₹28 → deliveryFee ₹28
-- convenience = ₹5 → **total ₹33.00**
-- commission ₹4.20 → agent ₹23.80; platform gross ₹9.20; Razorpay MDR ≈ 2% × 33 + 18% GST ≈ ₹0.78 → platform net ≈ ₹8.42
+- distanceFee = clamp(9 + 9×1.80, 13.50, 54) = ₹25.20 → deliveryFee ₹25.20
+- convenience = ₹3 → **total ₹28.20**
+- commission ₹1.26 → agent ₹23.94; platform gross ₹4.26; Razorpay MDR ≈ 2% × 28.20 + 18% GST ≈ ₹0.67 → platform net ≈ ₹3.59
 
 **B. Food: Canteen A → Hostel II, 1.2 km, estimate ₹120, SMALL, 13:00**
-- deliveryFee = 10 + 12×2 = ₹34
-- convenience = 5 + 2.40 = ₹7.40
-- itemHold = ceil(120 × 1.15) = ₹138
-- **total ₹179.40**
-- Actual bill ₹128 → reimbursement ₹128, buffer refund ₹10
-- commission ₹5.10 → agentTransfer = 28.90 + 128 = **₹156.90**
-- platformKeeps = 5.10 + 7.40 = ₹12.50 (check: 156.90 + 10 + 12.50 = 179.40 ✓)
-- MDR ≈ 2% × 179.40 = 3.59 + GST 0.65 = ₹4.24 (Razorpay does **not** return the MDR on refunds) → platform net ≈ ₹8.26 before its own GST
+- deliveryFee = 9 + 12×1.80 = ₹30.60
+- convenience = 3 + 2.40 = ₹5.40
+- itemHold = ceil(120 × 1.10) = ₹132
+- **total ₹168.00**
+- Actual bill ₹128 → reimbursement ₹128, buffer refund ₹4
+- commission ₹1.53 → agentTransfer = 29.07 + 128 = **₹157.07**
+- platformKeeps = 1.53 + 5.40 = ₹6.93 (check: 157.07 + 4 + 6.93 = 168.00 ✓)
+- MDR ≈ 2% × 168 = 3.36 + GST 0.60 = ₹3.96 (Razorpay does **not** return the MDR on refunds) → platform net ≈ ₹2.97 before its own GST
 
 **C. Bulky parcel at night: Parcel Hub → Hostel X, 2.5 km, BULKY, 22:30**
-- distanceFee = clamp(10 + 25×2 = 60, 15, 60) = ₹60; + bulky ₹15 + night ₹10 = **deliveryFee ₹85**
-- convenience ₹5 → **total ₹90**
+- distanceFee = clamp(9 + 25×1.80 = 54, 13.50, 54) = ₹54; + bulky ₹13.50 + night ₹9 = **deliveryFee ₹76.50**
+- convenience ₹3 → **total ₹79.50**
 
-**D. Food bill over cap**: estimate ₹200, itemHold ₹230, actual bill ₹250 → top-up request ₹20 (≤ 25% of 200 ✓). The requester pays → the transfer includes ₹250 reimbursement.
+**D. Food bill over cap**: estimate ₹200, itemHold ₹220, actual bill ₹250 → top-up request ₹30 (≤ 30% of 200 ✓). The requester pays → the transfer includes ₹250 reimbursement.
 
 ## 6. Why the platform doesn't lose money on small orders
-The worst-case MDR is ~2.36% (incl. GST) on UPI-card/credit card; UPI P2M is often 0% for small amounts, but we must not depend on that. On a ₹33 order the platform keeps ₹9.20 gross; the MDR is ₹0.78. On a ₹1,700 food order the convenience fee caps at ₹30; the MDR is ≈ ₹40 → **loss**. To fix this:
+The worst-case MDR is ~2.36% (incl. GST) on UPI-card/credit card; UPI P2M is often 0% for small amounts, but we must not depend on that. On a ₹28.20 order the platform keeps ₹4.26 gross; the MDR is ₹0.67. On a ₹1,700 food order the convenience fee caps at ₹30; the MDR is ≈ ₹40 → **loss**. At worst-case card rates, food orders above roughly ₹500 of items now make little or nothing. To fix this:
 - `convenience_pct_items` must be ≥ the MDR percentage; the cap is raised to ₹45, **or**
 - the item hold is charged as a separate Razorpay order line with "pass-through" fee handling (Razorpay "Customer Fee Bearer" model can be enabled so the payer bears the gateway fee, shown as a line in the breakdown).
 **Recommendation:** enable *Customer Fee Bearer* for orders above ₹500 total, and show "Payment gateway fee ₹X" in the breakdown. Confirm with Razorpay that Fee Bearer works together with Route on our account.

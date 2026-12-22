@@ -212,32 +212,67 @@ public class OutboxDispatcher {
         if (requester == null) {
             return;
         }
+        if (p.get("updateTokenId") instanceof String tokenId) {
+            var targets = jdbc.sql("""
+                    SELECT t.token, t.device_fcm_token FROM live_activity_token t
+                    JOIN device_token d ON d.fcm_token = t.device_fcm_token AND d.user_id = t.user_id
+                    WHERE t.id = :id AND t.request_id = :r AND t.user_id = :u AND t.kind = 'UPDATE' AND t.platform = 'ios'""")
+                    .param("id", UUID.fromString(tokenId)).param("r", requestId).param("u", requester)
+                    .query((rs, n) -> new PushSender.ActivityToken(rs.getString(1), rs.getString(2))).list();
+            if (!targets.isEmpty()) {
+                push.sendIosLiveActivity(activity, targets,
+                        activity.end() ? PushSender.ActivityEvent.END : PushSender.ActivityEvent.UPDATE);
+            }
+            if (activity.end()) {
+                jdbc.sql("DELETE FROM live_activity_token WHERE id = :id").param("id", UUID.fromString(tokenId)).update();
+            }
+            return;
+        }
         List<PushSender.ActivityToken> cards = activityTokens("""
                 SELECT t.token, coalesce(t.device_fcm_token, (SELECT d.fcm_token FROM device_token d
                          WHERE d.user_id = t.user_id AND d.platform = 'ios' ORDER BY d.last_seen_at DESC LIMIT 1))
                 FROM live_activity_token t
-                WHERE t.request_id = :r AND t.user_id = :u AND t.kind = 'UPDATE' AND t.platform = 'ios'""", requestId, requester);
-        if (!cards.isEmpty()) {
-            push.sendIosLiveActivity(activity, cards,
-                    activity.end() ? PushSender.ActivityEvent.END : PushSender.ActivityEvent.UPDATE);
-        } else if (activity.start() && !activity.end()) {
-            List<PushSender.ActivityToken> starts = activityTokens("""
-                    SELECT t.token, t.device_fcm_token FROM live_activity_token t
-                    WHERE t.user_id = :u AND t.kind = 'START' AND t.platform = 'ios' AND t.device_fcm_token IS NOT NULL
-                      -- only phones still signed in to this account: never start a card on a phone they left
-                      AND EXISTS (SELECT 1 FROM device_token d WHERE d.user_id = t.user_id AND d.fcm_token = t.device_fcm_token)""",
-                    null, requester);
-            if (!starts.isEmpty()) {
-                push.sendIosLiveActivity(activity, starts, PushSender.ActivityEvent.START);
+                WHERE t.request_id = :r AND t.user_id = :u AND t.kind = 'UPDATE' AND t.platform = 'ios'
+                  AND (t.device_fcm_token IS NULL OR EXISTS (SELECT 1 FROM device_token d
+                       WHERE d.user_id = t.user_id AND d.fcm_token = t.device_fcm_token))""", requestId, requester);
+        try {
+            if (!cards.isEmpty()) {
+                push.sendIosLiveActivity(activity, cards,
+                        activity.end() ? PushSender.ActivityEvent.END : PushSender.ActivityEvent.UPDATE);
+            }
+            // An acceptance can be retried after cancellation or reassignment. Do not use it to create a card
+            // for an order that is no longer assigned.
+            if (activity.start() && !activity.end() && orderIsAssigned(requestId)) {
+                List<PushSender.ActivityToken> starts = activityTokens("""
+                        SELECT t.token, t.device_fcm_token FROM live_activity_token t
+                        WHERE t.user_id = :u AND t.kind = 'START' AND t.platform = 'ios' AND t.device_fcm_token IS NOT NULL
+                          AND EXISTS (SELECT 1 FROM device_token d WHERE d.user_id = t.user_id AND d.fcm_token = t.device_fcm_token)
+                          AND NOT EXISTS (SELECT 1 FROM live_activity_token c
+                               WHERE c.request_id = :r AND c.user_id = :u AND c.kind = 'UPDATE'
+                                 AND c.device_fcm_token = t.device_fcm_token)""", requestId, requester);
+                if (!starts.isEmpty()) {
+                    push.sendIosLiveActivity(activity, starts, PushSender.ActivityEvent.START);
+                }
+            }
+        } finally {
+            // A retryable error on one platform cannot prevent the other from seeing this stage.
+            List<PushSender.Device> androids = devices(requester).stream().filter(d -> "android".equals(d.platform())).toList();
+            if (!androids.isEmpty()) {
+                push.sendAndroidLiveActivity(activity, androids);
             }
         }
-        List<PushSender.Device> androids = devices(requester).stream().filter(d -> "android".equals(d.platform())).toList();
-        if (!androids.isEmpty()) {
-            push.sendAndroidLiveActivity(activity, androids);
+        if (activity.end() && !cards.isEmpty()) {
+            // A token registered during delivery of this push still needs its targeted catch-up event.
+            jdbc.sql("DELETE FROM live_activity_token WHERE request_id = :r AND token IN (:tokens)")
+                    .param("r", requestId).param("tokens", cards.stream().map(PushSender.ActivityToken::token).toList()).update();
         }
-        if (activity.end()) {
-            jdbc.sql("DELETE FROM live_activity_token WHERE request_id = :r").param("r", requestId).update();
-        }
+    }
+
+    private boolean orderIsAssigned(UUID requestId) {
+        return jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM delivery_request
+                        WHERE id = :r AND status IN ('ACCEPTED', 'AWAITING_TOPUP', 'PICKED_UP'))""")
+                .param("r", requestId).query(Boolean.class).single();
     }
 
     private List<PushSender.ActivityToken> activityTokens(String sql, UUID requestId, UUID userId) {

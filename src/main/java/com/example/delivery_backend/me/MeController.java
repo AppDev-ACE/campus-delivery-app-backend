@@ -37,7 +37,8 @@ public class MeController {
                                            @NotBlank @Pattern(regexp = "ios|android") String platform,
                                            @NotBlank @Pattern(regexp = "UPDATE|START") String kind,
                                            @NotBlank @Size(max = 4096) String token,
-                                           @Size(max = 4096) String deviceToken) {
+                                           @Size(max = 4096) String deviceToken,
+                                           Integer version) {
     }
 
     private final MeService me;
@@ -83,7 +84,7 @@ public class MeController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void registerLiveActivity(AuthPrincipal principal, @Valid @RequestBody LiveActivityRegistration body) {
         me.registerLiveActivity(principal.userId(), body.requestId(), body.platform(), body.kind(), body.token(),
-                body.deviceToken());
+                body.deviceToken(), body.version());
     }
 
     @DeleteMapping("/v1/live-activities/{token}")

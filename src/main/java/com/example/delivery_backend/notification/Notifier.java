@@ -40,7 +40,8 @@ public class Notifier {
 
     private void opened(RequestRow r, String title, String body) {
         push(r.requesterId(), r, "order_updates", title, body);
-        liveActivity(r, 1, "Finding an agent", null, false, false, null, null);
+        liveActivity(r, 1, r.reopenCount() > 0 ? "Finding another agent" : "Finding an agent",
+                null, false, false, null, null);
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("requestId", r.id());
         summary.put("category", r.category().name());
@@ -88,6 +89,7 @@ public class Notifier {
     public void pickupDelayed(RequestRow r) {
         push(r.requesterId(), r, "order_updates", "Pickup is delayed",
                 "Your agent has asked for five more minutes to pick up your order.");
+        liveActivity(r, 2, "Pickup delayed", firstName(r.agentId()), false, false, null, null);
     }
 
     public void pickupAssignmentEnded(RequestRow r, UUID formerAgent) {
@@ -150,6 +152,7 @@ public class Notifier {
         if (r.agentId() != null) {
             push(r.agentId(), r, "order_updates", "Support is looking into this order", reason);
         }
+        liveActivity(r, 0, "Closed", null, false, true, null, null);
         opsAlert(r.id(), reason);
     }
 
@@ -227,6 +230,31 @@ public class Notifier {
      */
     private void liveActivity(RequestRow r, int stage, String stageTitle, String agentFirstName, boolean start,
                               boolean end, String alertTitle, String alertBody) {
+        outbox.add(Outbox.LIVE_ACTIVITY, "request", r.id(),
+                activityPayload(r, stage, stageTitle, agentFirstName, start, end, alertTitle, alertBody));
+    }
+
+    /** A newly filed update token may have missed a transition while the device obtained the token. */
+    public void catchUpActivity(RequestRow r, UUID tokenId) {
+        int stage;
+        String title;
+        boolean end = false;
+        switch (r.status()) {
+            case "OPEN" -> { stage = 1; title = "Finding another agent"; }
+            case "ACCEPTED" -> { stage = 2; title = r.pickupDelayReason() == null ? "Agent assigned" : "Pickup delayed"; }
+            case "AWAITING_TOPUP" -> { stage = 2; title = "Approve the bill"; }
+            case "PICKED_UP" -> { stage = r.arrivedAt() == null ? 3 : 4; title = stage == 3 ? "On the way" : "Arrived"; }
+            case "DELIVERED" -> { stage = 4; title = "Delivered"; end = true; }
+            default -> { stage = 0; title = "Closed"; end = true; }
+        }
+        var payload = activityPayload(r, stage, title, r.agentId() == null ? null : firstName(r.agentId()),
+                false, end, null, null);
+        payload.put("updateTokenId", tokenId);
+        outbox.add(Outbox.LIVE_ACTIVITY, "request", r.id(), payload);
+    }
+
+    private Map<String, Object> activityPayload(RequestRow r, int stage, String stageTitle, String agentFirstName,
+                                                boolean start, boolean end, String alertTitle, String alertBody) {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("requestId", r.id());
         p.put("userId", r.requesterId());
@@ -240,8 +268,9 @@ public class Notifier {
         p.put("end", end);
         p.put("alertTitle", alertTitle);
         p.put("alertBody", alertBody);
-        p.put("ts", System.currentTimeMillis() / 1000);
-        outbox.add(Outbox.LIVE_ACTIVITY, "request", r.id(), p);
+        p.put("ts", r.updatedAt().getEpochSecond());
+        p.put("version", r.version());
+        return p;
     }
 
     private String pickup(RequestRow r) {

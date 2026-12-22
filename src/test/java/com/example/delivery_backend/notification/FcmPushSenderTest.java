@@ -125,7 +125,7 @@ class FcmPushSenderTest {
     }
 
     private static final LiveActivity PICKED_UP = new LiveActivity("req-1", "#A7F3", 3, "On the way", "Ravi",
-            "Canteen A", "Hostel II", false, false, 1_764_830_000L, "Order picked up", "Ravi is on the way to Hostel II");
+            "Canteen A", "Hostel II", false, false, 1_764_830_000L, "Order picked up", "Ravi is on the way to Hostel II", 5);
 
     @Test
     void iosCardUpdateGoesThroughFcmWithBothTokens() {
@@ -169,9 +169,9 @@ class FcmPushSenderTest {
     @Test
     void endingADeliveredCardLetsItLingerButACancelledOneGoesAtOnce() {
         LiveActivity delivered = new LiveActivity("req-1", "#A7F3", 4, "Delivered", "Ravi", "Canteen A", "Hostel II",
-                false, true, 1000, null, null);
+                false, true, 1000, null, null, 5);
         LiveActivity cancelled = new LiveActivity("req-1", "#A7F3", 0, "Cancelled", null, "Canteen A", "Hostel II",
-                false, true, 1000, null, null);
+                false, true, 1000, null, null, 5);
         google.expect(requestTo(SEND))
                 .andExpect(jsonPath("$.message.apns.payload.aps.event").value("end"))
                 .andExpect(jsonPath("$.message.apns.payload.aps['dismissal-date']").value(1900))

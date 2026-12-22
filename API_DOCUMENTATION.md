@@ -339,12 +339,13 @@ Response `200`:
   "distanceM": 850,
   "pricingVersion": 3,
   "breakdown": {
-    "deliveryFeePaise": 3000,
-    "convenienceFeePaise": 500,
+    "deliveryFeePaise": 2520,
+    "convenienceFeePaise": 800,
     "itemHoldPaise": 27500,
-    "totalPaise": 31000,
-    "lines": [ { "label": "Delivery fee (850 m)", "paise": 3000 },
-               { "label": "Convenience fee", "paise": 500 } ]
+    "totalPaise": 30820,
+    "lines": [ { "label": "Delivery fee (850 m)", "paise": 2520 },
+               { "label": "Convenience fee", "paise": 800 },
+               { "label": "Item amount (estimate + 10% buffer, unused part refunded)", "paise": 27500 } ]
   }
 }
 ```
@@ -428,8 +429,8 @@ Returns the request in the shape for **your role on that request** (requester or
   "description": "...", "dropDetail": "Hostel B, Room 214",
   "parcel": { "courier": "Amazon", "nameOnLabel": "Asha K", "trackingLast4": "A1B2" },
   "fare": {
-    "deliveryFeePaise": 3000, "convenienceFeePaise": 500, "itemEstimatePaise": 25000,
-    "itemHoldPaise": 27500, "totalPaise": 31000, "topupPaise": 0, "topupPaid": false,
+    "deliveryFeePaise": 2520, "convenienceFeePaise": 800, "itemEstimatePaise": 25000,
+    "itemHoldPaise": 27500, "totalPaise": 30820, "topupPaise": 0, "topupPaid": false,
     "cancelFeePaise": 1000
   },
   "actualBillPaise": null, "hasBillPhoto": false,
@@ -448,7 +449,7 @@ Same base fields (`id, shortId, status, version, category, title, quantity, size
   "description": "...", "parcel": null,
   "requesterFirstName": "Asha",
   "dropDetail": null,
-  "earnPaise": 2500,
+  "earnPaise": 2394,
   "itemEstimatePaise": 25000, "itemBudgetPaise": 27500,
   "actualBillPaise": null, "topupPaise": 0, "topupPaid": false
 }
@@ -670,7 +671,7 @@ Response `200`:
     { "id": "uuid", "shortId": "A7K2", "category": "FOOD", "title": "2 veg biryani", "sizeClass": "SMALL",
       "pickup": { "id": "uuid", "name": "Gate 1 Canteen", "zone": "Main Gate" },
       "drop":   { "id": "uuid", "name": "Hostel B", "zone": "Hostels" },
-      "distanceM": 850, "earnPaise": 2500, "ageSeconds": 95 }
+      "distanceM": 850, "earnPaise": 2394, "ageSeconds": 95 }
   ],
   "nextCursor": "bzoyMA|null"
 }

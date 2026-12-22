@@ -1,0 +1,22 @@
+{
+  "baseFeePaise": 900,
+  "per100mPaise": 180,
+  "minFeePaise": 1350,
+  "maxFeePaise": 5400,
+  "categoryMult": {"FOOD": 1.0, "PARCEL": 1.0, "ESSENTIALS": 1.0, "OTHER": 1.0},
+  "sizeSurchargePaise": {"SMALL": 0, "MEDIUM": 450, "BULKY": 1350},
+  "nightSurchargePaise": 900,
+  "nightStart": "21:30",
+  "nightEnd": "06:00",
+  "peakSurchargePaise": 0,
+  "convenienceFlatPaise": 300,
+  "convenienceItemsPct": 2.0,
+  "convenienceCapPaise": 3000,
+  "commissionPct": 5.0,
+  "itemBufferPct": 10.0,
+  "itemEstimateMaxPaise": 150000,
+  "cancelFeeMaxPaise": 1000,
+  "cancelFeeDeliveryPct": 55.6,
+  "topupMaxPct": 30.0,
+  "feeRoundUnitPaise": 10
+}

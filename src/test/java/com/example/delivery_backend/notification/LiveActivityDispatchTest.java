@@ -64,7 +64,7 @@ class LiveActivityDispatchTest {
 
     @Test
     void acceptingStartsTheRequestersCardOnBothPlatformsAndNeverTheAgents() {
-        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone");
+        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone", null);
 
         notifier.accepted(row());
         outbox.dispatchBatch();
@@ -79,8 +79,8 @@ class LiveActivityDispatchTest {
 
     @Test
     void aCardThatFiledItsTokenIsUpdatedInsteadOfStartedAgain() {
-        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone");
-        me.registerLiveActivity(requester, order, "ios", "UPDATE", "asha-card", "asha-iphone");
+        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone", null);
+        me.registerLiveActivity(requester, order, "ios", "UPDATE", "asha-card", "asha-iphone", null);
 
         notifier.accepted(row());
         notifier.pickedUp(row());
@@ -95,7 +95,7 @@ class LiveActivityDispatchTest {
 
     @Test
     void stagesBeforeAnAgentNeverStartACard() {
-        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone");
+        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone", null);
 
         notifier.opened(row());
         outbox.dispatchBatch();
@@ -106,7 +106,7 @@ class LiveActivityDispatchTest {
 
     @Test
     void deliveryEndsTheCardAndForgetsItsTokens() {
-        me.registerLiveActivity(requester, order, "ios", "UPDATE", "asha-card", "asha-iphone");
+        me.registerLiveActivity(requester, order, "ios", "UPDATE", "asha-card", "asha-iphone", null);
         clearInvocations(pushes);
 
         notifier.delivered(row(), 2000);
@@ -120,7 +120,7 @@ class LiveActivityDispatchTest {
 
     @Test
     void aPhoneTheRequesterSignedOutOfNeverGetsTheirCard() {
-        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone");
+        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone", null);
         me.unregisterDevice(requester, "asha-iphone");
 
         notifier.accepted(row());
@@ -133,7 +133,7 @@ class LiveActivityDispatchTest {
 
     @Test
     void aStartTokenWhosePhoneMovedToAnotherAccountIsNotUsed() {
-        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone");
+        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone", null);
         // The phone's FCM token now belongs to someone else, without a sign-out reaching the server.
         jdbc.sql("UPDATE device_token SET user_id = :other WHERE fcm_token = 'asha-iphone'").param("other", agent).update();
 
@@ -145,11 +145,50 @@ class LiveActivityDispatchTest {
 
     @Test
     void aRotatedStartTokenReplacesTheOldOneForThatPhone() {
-        me.registerLiveActivity(requester, null, "ios", "START", "old-start", "asha-iphone");
-        me.registerLiveActivity(requester, null, "ios", "START", "new-start", "asha-iphone");
+        me.registerLiveActivity(requester, null, "ios", "START", "old-start", "asha-iphone", null);
+        me.registerLiveActivity(requester, null, "ios", "START", "new-start", "asha-iphone", null);
 
         assertThat(jdbc.sql("SELECT token FROM live_activity_token WHERE user_id = :u AND kind = 'START'")
                 .param("u", requester).query(String.class).list()).containsExactly("new-start");
+    }
+
+    @Test
+    void aLateUpdateTokenGetsTheCurrentStageOnItsOwnDevice() {
+        jdbc.sql("UPDATE delivery_request SET status = 'PICKED_UP', version = 6 WHERE id = :id")
+                .param("id", order).update();
+
+        me.registerLiveActivity(requester, order, "ios", "UPDATE", "asha-card", "asha-iphone", 5);
+        outbox.dispatchBatch();
+
+        verify(pushes).sendIosLiveActivity(argThat(a -> a.stage() == 3 && a.version() == 6),
+                eq(List.of(new PushSender.ActivityToken("asha-card", "asha-iphone"))),
+                eq(PushSender.ActivityEvent.UPDATE));
+        verify(pushes, never()).sendAndroidLiveActivity(any(), any());
+    }
+
+    @Test
+    void pickupDelayUpdatesTheExistingCard() {
+        me.registerLiveActivity(requester, order, "ios", "UPDATE", "asha-card", "asha-iphone", null);
+        notifier.pickupDelayed(row());
+        outbox.dispatchBatch();
+
+        verify(pushes).sendIosLiveActivity(argThat(a -> a.stage() == 2 && "Pickup delayed".equals(a.stageTitle())
+                        && a.version().equals(row().version())),
+                eq(List.of(new PushSender.ActivityToken("asha-card", "asha-iphone"))),
+                eq(PushSender.ActivityEvent.UPDATE));
+        verify(pushes).sendAndroidLiveActivity(argThat(a -> "Pickup delayed".equals(a.stageTitle())), any());
+    }
+
+    @Test
+    void aRetriedAcceptanceDoesNotStartACardAfterCancellation() {
+        me.registerLiveActivity(requester, null, "ios", "START", "asha-start", "asha-iphone", null);
+        notifier.accepted(row());
+        jdbc.sql("UPDATE delivery_request SET status = 'CANCELLED', version = version + 1 WHERE id = :id")
+                .param("id", order).update();
+
+        outbox.dispatchBatch();
+
+        verify(pushes, never()).sendIosLiveActivity(any(), any(), eq(PushSender.ActivityEvent.START));
     }
 
     private static boolean userIsNotInPayload(LiveActivity a) {

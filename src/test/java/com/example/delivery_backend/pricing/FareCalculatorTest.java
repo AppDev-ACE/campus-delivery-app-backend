@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Every worked example and boundary from PLANS/04 §5 and §8, against the seeded default config. */
+/** Version 1 (seeded config): the original worked examples and PLANS/04 §8 boundaries. Version 2: PricingV2Test. */
 class FareCalculatorTest {
 
     static final PricingConfig DEFAULT = loadSeededConfig();
