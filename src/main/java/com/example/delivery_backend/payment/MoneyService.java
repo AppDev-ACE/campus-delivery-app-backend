@@ -51,6 +51,39 @@ public class MoneyService {
                 .param("r", requestId).param("p", purpose).query(PaymentRow.MAPPER).optional();
     }
 
+    public record PaymentSummary(long chargedPaise, long topupChargedPaise, long refundedPaise,
+                                 long pendingRefundPaise, long failedRefundPaise, long netPaidPaise) {
+    }
+
+    /** Captures and refunds for the owner of a delivered request. A missing base capture means the summary is unavailable. */
+    public Optional<PaymentSummary> completedPaymentSummary(UUID requestId, UUID requesterId) {
+        return jdbc.sql("""
+                WITH captured AS (
+                    SELECT p.id, p.purpose, p.amount_paise
+                    FROM delivery_request d
+                    JOIN payment p ON p.request_id = d.id
+                    WHERE d.id = :r AND d.requester_id = :u AND d.status = 'DELIVERED'
+                      AND p.status IN ('CAPTURED', 'REFUNDED_FULL')
+                ), charges AS (
+                    SELECT coalesce(sum(amount_paise), 0) AS charged,
+                           coalesce(sum(amount_paise) FILTER (WHERE purpose = 'TOPUP'), 0) AS topup
+                    FROM captured
+                    HAVING count(*) FILTER (WHERE purpose = 'ORDER') > 0
+                ), refunds AS (
+                    SELECT coalesce(sum(f.amount_paise) FILTER (WHERE f.status = 'PROCESSED'), 0) AS processed,
+                           coalesce(sum(f.amount_paise) FILTER (WHERE f.status IN ('PENDING', 'REQUESTED')), 0) AS pending,
+                           coalesce(sum(f.amount_paise) FILTER (WHERE f.status = 'FAILED'), 0) AS failed
+                    FROM refund f JOIN captured p ON p.id = f.payment_id
+                    WHERE f.request_id = :r
+                )
+                SELECT charged, topup, processed, pending, failed, charged - processed AS net
+                FROM charges CROSS JOIN refunds""")
+                .param("r", requestId).param("u", requesterId)
+                .query((rs, n) -> new PaymentSummary(rs.getLong("charged"), rs.getLong("topup"),
+                        rs.getLong("processed"), rs.getLong("pending"), rs.getLong("failed"), rs.getLong("net")))
+                .optional();
+    }
+
     /** What is left of a payment after its live refunds and transfers. */
     public long remaining(UUID paymentId) {
         return jdbc.sql("""

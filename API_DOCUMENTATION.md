@@ -416,6 +416,12 @@ Response `200`: `{ "items": [ <request object>, ... ] }` (requester objects for 
 ### `GET /v1/requests/{id}`
 Returns the request in the shape for **your role on that request** (requester or assigned agent). Anyone else gets `404`.
 
+For a delivered request, the detail response can include a requester-only `paymentSummary` when a captured
+base payment exists. `chargedPaise` includes captured top-ups, which are also shown in `topupChargedPaise`.
+`refundedPaise`, `pendingRefundPaise`, and `failedRefundPaise` reflect recorded refund states.
+`netPaidPaise` subtracts processed refunds from the captured total. The detail ETag changes when these amounts
+change. List responses continue to carry the saved `fare` fields and omit payment summaries.
+
 #### 7.3 Request object: requester view
 ```json
 {

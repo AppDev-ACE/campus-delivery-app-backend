@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Requester-side lifecycle (PLANS/05): create + pay, view, cancel, OTP reveal, top-up decisions. */
@@ -198,6 +199,10 @@ public class RequestService {
         views.includeDropPin(r, v, asRequester);
         addPrintPdfs(v, r, userId);
         return v;
+    }
+
+    public Optional<MoneyService.PaymentSummary> completedPaymentSummary(UUID id, UUID userId) {
+        return money.completedPaymentSummary(id, userId);
     }
 
     // A validator must select exactly the same rows, in the same order, as the response.

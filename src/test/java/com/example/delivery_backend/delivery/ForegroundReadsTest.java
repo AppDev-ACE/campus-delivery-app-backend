@@ -96,6 +96,63 @@ class ForegroundReadsTest {
     }
 
     @Test
+    void deliveredFareUsesCapturedPaymentsAndRefundsInTheRequesterDetail() throws Exception {
+        UUID requester = student();
+        UUID agent = student();
+        UUID id = delivery(requester, agent);
+        String path = "/v1/requests/" + id;
+        jdbc.sql("UPDATE delivery_request SET status = 'DELIVERED', delivered_at = now() WHERE id = :id")
+                .param("id", id).update();
+        var legacy = get(requester, path, null);
+        assertThat(Json.tree(legacy.body()).has("paymentSummary")).isFalse();
+
+        UUID payment = farePayment(id, "ORDER", 13000, "CAPTURED");
+        farePayment(id, "TOPUP", 2000, "CAPTURED");
+        farePayment(id, "TOPUP", 5000, "FAILED");
+        UUID refund = UUID.randomUUID();
+        jdbc.sql("""
+                INSERT INTO refund (id, payment_id, request_id, kind, amount_paise, status)
+                VALUES (:id, :payment, :r, 'BUFFER', 500, 'REQUESTED')""")
+                .param("id", refund).param("payment", payment).param("r", id).update();
+
+        var pending = get(requester, path, tag(legacy));
+        assertThat(pending.statusCode()).isEqualTo(200);
+        var pendingSummary = Json.tree(pending.body()).path("paymentSummary");
+        assertThat(pendingSummary.path("chargedPaise").asLong()).isEqualTo(15000);
+        assertThat(pendingSummary.path("topupChargedPaise").asLong()).isEqualTo(2000);
+        assertThat(pendingSummary.path("pendingRefundPaise").asLong()).isEqualTo(500);
+        assertThat(pendingSummary.path("netPaidPaise").asLong()).isEqualTo(15000);
+        unchanged(requester, path, tag(pending));
+        assertThat(Json.tree(get(agent, path, tag(pending)).body()).has("paymentSummary")).isFalse();
+        assertThat(get(student(), path, tag(pending)).statusCode()).isEqualTo(404);
+        assertThat(get(requester, "/v1/requests?role=requester&status=past", null).body())
+                .doesNotContain("paymentSummary");
+
+        jdbc.sql("UPDATE refund SET status = 'PROCESSED' WHERE id = :id").param("id", refund).update();
+        var settled = get(requester, path, tag(pending));
+        assertThat(settled.statusCode()).isEqualTo(200);
+        var settledSummary = Json.tree(settled.body()).path("paymentSummary");
+        assertThat(settledSummary.path("refundedPaise").asLong()).isEqualTo(500);
+        assertThat(settledSummary.path("pendingRefundPaise").asLong()).isZero();
+        assertThat(settledSummary.path("netPaidPaise").asLong()).isEqualTo(14500);
+
+        jdbc.sql("UPDATE refund SET status = 'FAILED' WHERE id = :id").param("id", refund).update();
+        var failedSummary = Json.tree(get(requester, path, tag(settled)).body()).path("paymentSummary");
+        assertThat(failedSummary.path("failedRefundPaise").asLong()).isEqualTo(500);
+        assertThat(failedSummary.path("netPaidPaise").asLong()).isEqualTo(15000);
+    }
+
+    private UUID farePayment(UUID request, String purpose, long amount, String status) {
+        UUID id = UUID.randomUUID();
+        jdbc.sql("""
+                INSERT INTO payment (id, request_id, purpose, razorpay_order_id, amount_paise, status)
+                VALUES (:id, :r, :purpose, :gatewayOrder, :amount, :status)""")
+                .param("id", id).param("r", request).param("purpose", purpose)
+                .param("gatewayOrder", "history_test_" + id).param("amount", amount).param("status", status).update();
+        return id;
+    }
+
+    @Test
     void submittedPickupBillIsVisibleToBothParticipantsBeforeTopupApproval() throws Exception {
         UUID requester = student();
         UUID agent = student();

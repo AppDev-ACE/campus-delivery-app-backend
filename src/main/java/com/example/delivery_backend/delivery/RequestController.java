@@ -123,8 +123,16 @@ public class RequestController {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ResponseEntity<Map<String, Object>> get(AuthPrincipal principal, @PathVariable UUID id, WebRequest web) {
         UUID user = principal.userId();
-        String tag = requests.validator(user, id, null, null, storage.enabled());
-        return ReadResponse.conditional(web, tag, () -> requests.detail(id, user));
+        String orderTag = requests.validator(user, id, null, null, storage.enabled());
+        var summary = requests.completedPaymentSummary(id, user);
+        // A refund may change after delivery without touching the request row. Use the same summary
+        // for the validator and the body, in this endpoint's repeatable-read snapshot.
+        String tag = summary.map(value -> ReadResponse.tag("order-payment", List.of(orderTag, value))).orElse(orderTag);
+        return ReadResponse.conditional(web, tag, () -> {
+            var detail = requests.detail(id, user);
+            summary.ifPresent(value -> detail.put("paymentSummary", value));
+            return detail;
+        });
     }
 
     @GetMapping("/v1/requests/{id}/cancel-preview")
